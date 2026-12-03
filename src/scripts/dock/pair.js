@@ -1,4 +1,5 @@
 export const dockSelector = '[data-ml-dock="top"], [data-ml-dock="bottom"]';
+export const afterHeaderAttribute = 'data-ml-dock-after-header';
 export const stateAttribute = 'data-ml-dock-state';
 export const measuringAttribute = 'data-ml-dock-measuring';
 
@@ -84,6 +85,11 @@ export function readAnchor(pair) {
   const anchor = pair.wrapper.getBoundingClientRect();
   const { deltaTop, deltaLeft, height } = pair.geometry;
   const top = anchor.top + deltaTop;
+  const dock = { pair, top, bottom: top + height, left: anchor.left + deltaLeft, height };
 
-  return { pair, top, bottom: top + height, left: anchor.left + deltaLeft, height };
+  if (pair.afterHeader) {
+    const header = pair.wrapper.previousElementSibling?.getBoundingClientRect();
+    dock.headerBottom = header?.height > 0 ? header.bottom : null;
+  }
+  return dock;
 }

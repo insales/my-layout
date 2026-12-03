@@ -22,7 +22,7 @@ export function createScrollSampler() {
 export function updateDirectionRule(pair) {
   const style = getComputedStyle(pair.wrapper);
   const value = style.getPropertyValue('--ml-dock-show-on-scroll').trim();
-  const direction = value === 'up' || value === 'down' ? value : null;
+  const direction = !pair.afterHeader && (value === 'up' || value === 'down') ? value : null;
   const thresholdValue = style.getPropertyValue('--ml-dock-scroll-threshold').trim();
   const threshold = /^(?:\d+(?:\.\d+)?|\.\d+)(?:px)?$/.test(thresholdValue)
     ? Math.max(1, parseFloat(thresholdValue))
@@ -36,7 +36,8 @@ export function updateDirectionRule(pair) {
   pair.direction = direction;
   pair.recallsOnScroll = recallsOnScroll;
   pair.threshold = threshold;
-  pair.slides = direction !== null && style.getPropertyValue('--ml-dock-scroll-animation').trim() === 'slide';
+  pair.slides = (pair.afterHeader || direction !== null) &&
+    style.getPropertyValue('--ml-dock-scroll-animation').trim() === 'slide';
   pair.keepVisible = ['1', 'true'].includes(style.getPropertyValue('--ml-dock-keep-visible').trim());
   const parent = pair.wrapper.parentElement;
   pair.overlayScope = pair.wrapper.closest('.layout') ?? (parent === document.body ? pair.wrapper : parent);

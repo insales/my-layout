@@ -2,7 +2,7 @@ import { advanceSlide, createScrollSampler, planTopRecall, shouldConceal, update
 import { stackDocks, visibleDockHeight } from './geometry.js';
 import { findPanels, fixedPanelSelector, isEditing, measurePanels } from './insales.js';
 import {
-  dockSelector, findContent, hasFixedContainingBlock, isEnabled,
+  afterHeaderAttribute, dockSelector, findContent, hasFixedContainingBlock, isEnabled,
   measureNaturalGeometry, measuringAttribute, readAnchor, stateAttribute,
 } from './pair.js';
 import { observeResizes } from './resize.js';
@@ -14,7 +14,9 @@ import { readViewport, viewportAffectsGeometry } from './viewport.js';
 const offsetsSelector = '[data-ml-dock-offsets]';
 const discoverySelector = `${dockSelector}, ${offsetsSelector}`;
 const stylesheetSelector = 'style, link[rel~="stylesheet"]';
-const registrationAttributes = new Set(['data-ml-dock', 'data-ml-dock-content', 'data-ml-dock-offsets', 'data-fixed-panels']);
+const registrationAttributes = new Set([
+  'data-ml-dock', 'data-ml-dock-content', 'data-ml-dock-offsets', 'data-fixed-panels', afterHeaderAttribute,
+]);
 const sides = ['top', 'bottom'];
 const scrollRoundingTolerance = 1;
 const concealedAttribute = 'data-ml-dock-concealed';
@@ -56,7 +58,7 @@ function observeDock() {
   const visualViewport = window.visualViewport;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let probe;
-  let directionListening = false;
+  let motionListening = false;
   let scrollSampler = createScrollSampler();
   const stateChanges = new Map();
   let published = { topHeight: 0, bottomHeight: 0, topOffset: 0, bottomOffset: 0 };
@@ -225,11 +227,13 @@ function observeDock() {
 
       const previous = pairs.get(wrapper);
       const side = wrapper.dataset.mlDock;
+      const afterHeader = side === 'top' && wrapper.hasAttribute(afterHeaderAttribute);
       if (previous?.content === content) {
         previous.side = side;
+        previous.afterHeader = afterHeader;
         nextPairs.set(wrapper, previous);
       } else {
-        nextPairs.set(wrapper, { wrapper, content, side, geometry: null });
+        nextPairs.set(wrapper, { wrapper, content, side, afterHeader, geometry: null });
       }
     }
 
@@ -329,7 +333,8 @@ function observeDock() {
       if (enabledNow) {
         enabled.push(pair);
         updateDirectionRule(pair);
-        if (!suspended && isVisible(pair.content) && !hasFixedContainingBlock(pair.wrapper, containingBlocks)) {
+        if (!suspended && (pair.afterHeader || isVisible(pair.content)) &&
+            !hasFixedContainingBlock(pair.wrapper, containingBlocks)) {
           visible.push(pair);
           continue;
         }
@@ -342,15 +347,15 @@ function observeDock() {
 
     const toMeasure = visible.filter((pair) => needsMeasurement || dirtyPairs.has(pair) || !pair.geometry);
     for (const pair of toMeasure) {
-      if (pair.wrapper.hasAttribute(stateAttribute) || pair.wrapper.hasAttribute(bridgeAttribute)) {
+      if (pair.afterHeader || pair.wrapper.hasAttribute(stateAttribute) || pair.wrapper.hasAttribute(bridgeAttribute)) {
         pair.wrapper.setAttribute(measuringAttribute, '');
         measuringPairs.push(pair);
       }
     }
 
     for (const pair of toMeasure) {
-      pair.geometry = measureNaturalGeometry(pair);
-      pair.bridge = canBridgeTop(pair);
+      pair.geometry = pair.afterHeader && !isVisible(pair.content) ? null : measureNaturalGeometry(pair);
+      pair.bridge = !pair.afterHeader && canBridgeTop(pair);
     }
 
     activePairs = [];
@@ -377,7 +382,7 @@ function observeDock() {
     }
 
     updateScrollListener(activePairs.length > 0);
-    updateDirectionObservation(activePairs.some((pair) => pair.direction));
+    updateMotionObservation(activePairs.some((pair) => pair.direction || pair.slides));
   }
 
   function updatePanels(nextPanels) {
@@ -473,12 +478,12 @@ function observeDock() {
     }
   }
 
-  function updateDirectionObservation(listen) {
-    if (listen === directionListening) {
+  function updateMotionObservation(listen) {
+    if (listen === motionListening) {
       return;
     }
 
-    directionListening = listen;
+    motionListening = listen;
     if (listen) {
       document.addEventListener('focusin', requestFrame);
       document.addEventListener('focusout', requestFrame);
@@ -495,8 +500,8 @@ function observeDock() {
     const visible = readVisibleViewport(probe, visualViewport);
     const boundaries = measurePanels(panels, visible);
     const docks = { top: [], bottom: [] };
-    const scrollDelta = directionListening ? scrollSampler.sample(scrollY, maximum) : 0;
-    const now = directionListening && !reducedMotion.matches ? performance.now() : null;
+    const scrollDelta = motionListening ? scrollSampler.sample(scrollY, maximum) : 0;
+    const now = motionListening && !reducedMotion.matches ? performance.now() : null;
 
     for (const pair of activePairs) {
       docks[pair.side].push(readAnchor(pair));
@@ -511,7 +516,7 @@ function observeDock() {
     let bridgeTop = boundaries.top + visible.top;
     for (const dock of docks.top) {
       prepareBridge(dock, bridgeTop, flowHeight, scrollY);
-      if (!dock.pair.recallsOnScroll || stacks.top.placements.has(dock.pair)) {
+      if (stacks.top.placements.has(dock.pair) || (!dock.pair.recallsOnScroll && !dock.pair.afterHeader)) {
         bridgeTop += visibleDockHeight(dock);
       }
     }
@@ -528,7 +533,7 @@ function observeDock() {
         }
 
         writeStyles(pair.wrapper, {
-          '--ml-dock-reserve': pair.geometry.reserve,
+          '--ml-dock-reserve': pair.afterHeader ? '0px' : pair.geometry.reserve,
           '--ml-dock-inset': pixels(offset + inset),
           '--ml-dock-left': pixels(left - visible.fixedLeft),
           '--ml-dock-width': pixels(pair.geometry.width),
@@ -550,6 +555,15 @@ function observeDock() {
 
   function prepareDock(dock, edge, reachesEdge, scrollDelta, now) {
     const { pair } = dock;
+    if (pair.afterHeader) {
+      if (dock.headerBottom === null || dock.headerBottom > edge) {
+        return false;
+      }
+
+      updateSlide(dock, now, true);
+      return true;
+    }
+
     const plan = pair.recallsOnScroll ? planTopRecall(dock, edge, scrollDelta) : 'dock';
     if (!reachesEdge || plan === 'flow') {
       return false;
@@ -599,7 +613,7 @@ function observeDock() {
   function prepareBridge({ pair, top, concealed }, inset, flowHeight, scrollY) {
     const { geometry, wrapper } = pair;
     const runway = flowHeight - (scrollY + top - geometry.deltaTop + geometry.wrapperHeight);
-    if (!pair.bridge || pair.recallsOnScroll || concealed || runway <= 0) {
+    if (!pair.bridge || pair.afterHeader || pair.recallsOnScroll || concealed || runway <= 0) {
       removeBridge(pair);
       return;
     }

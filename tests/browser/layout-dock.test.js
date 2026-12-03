@@ -30,8 +30,8 @@ after(async () => {
   await browser?.close();
 });
 
-async function openPage(t, { markup = '', styles = '', setup, viewport = { width: 900, height: 720 } } = {}) {
-  const page = await browser.newPage({ viewport });
+async function openPage(t, { markup = '', styles = '', setup, reducedMotion, viewport = { width: 900, height: 720 } } = {}) {
+  const page = await browser.newPage({ viewport, reducedMotion });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   t.after(async () => {
@@ -1438,4 +1438,146 @@ test('keeps focus and open search accessible on the first pass with a following 
   assert.equal(await state(page, 'search'), 'docked');
   assert.equal(await concealed(), false);
   assert.equal(await page.locator('#modal').evaluate((dialog) => dialog.open), true);
+});
+
+for (const animation of ['instant', 'slide']) {
+  test(`docks the compact header only beyond its main header and keeps its marker empty (${animation})`, async (t) => {
+    const page = await openPage(t, {
+      markup: `
+        <div id="persistent" data-ml-dock="top"><div id="persistent-bar" data-ml-dock-content>Меню</div></div>
+        <section>
+          <header id="main-header"><button id="main-action">Основной поиск</button></header>
+          <div id="marker" data-ml-dock="top" data-ml-dock-after-header>
+            <nav id="compact" data-ml-dock-content><button id="compact-action">Поиск</button></nav>
+          </div>
+        </section>
+        <div class="tail"><button id="next-action">Каталог</button></div>`,
+      styles: `
+        body { margin: 0; }
+        .tail { height: 1800px; }
+        [data-ml-dock] { --ml-dock-enabled: 1; }
+        #persistent-bar { height: 24px; }
+        #main-header { height: 120px; margin-bottom: 12px; }
+        #marker { --ml-dock-scroll-animation: ${animation}; --ml-dock-show-on-scroll: up; }
+        #compact { height: 36px; }
+      `,
+      setup: () => {
+        const add = EventTarget.prototype.addEventListener;
+        window.pageScrollListeners = 0;
+        EventTarget.prototype.addEventListener = function (type, listener, options) {
+          if (this === window && type === 'scroll') {
+            window.pageScrollListeners += 1;
+          }
+          return add.call(this, type, listener, options);
+        };
+        window.slideTime = 0;
+        performance.now = () => window.slideTime;
+      },
+    });
+    const main = page.locator('#main-action');
+    const compact = page.locator('#compact');
+    const compactAction = page.locator('#compact-action');
+
+    assert.equal(await state(page, 'marker'), null);
+    assert.equal(await compact.isVisible(), false);
+    assert.equal((await box(page, 'marker')).height, 0);
+    assert.equal((await box(page, 'next-action')).top, 156);
+    await main.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.locator('#next-action').evaluate((node) => document.activeElement === node), true);
+
+    await stepSlide(page, 0, 119);
+    assert.equal((await box(page, 'main-header')).bottom, 25);
+    assert.equal(await compact.isVisible(), false);
+    assert.deepEqual(await dockSizes(page), [24, 0, 24, 0]);
+
+    await stepSlide(page, 0, 120);
+    assert.equal(await state(page, 'marker'), 'docked');
+    assert.equal((await box(page, 'main-header')).bottom, 24);
+    assert.equal((await box(page, 'marker')).height, 0);
+    if (animation === 'slide') {
+      assert.deepEqual(await dockSizes(page), [24, 0, 24, 0]);
+      await stepSlide(page, 100);
+      assert.deepEqual(await dockSizes(page), [42, 0, 42, 0]);
+      await stepSlide(page, 200);
+    }
+
+    assert.equal((await box(page, 'compact')).top, 24);
+    assert.deepEqual(await dockSizes(page), [60, 0, 60, 0]);
+    assert.equal((await box(page, 'next-action')).top, 36);
+    await compactAction.evaluate((button) => {
+      button.addEventListener('click', () => { window.compactClicked = true; });
+    });
+    await compactAction.click();
+    assert.equal(await page.evaluate(() => window.compactClicked), true);
+
+    await stepSlide(page, 300, 240);
+    await stepSlide(page, 300, 140);
+    assert.equal(await state(page, 'marker'), 'docked');
+    assert.equal((await box(page, 'compact')).top, 24);
+    assert.deepEqual(await dockSizes(page), [60, 0, 60, 0]);
+
+    await resizeFixtureRule(page, '#main-header', '150px');
+    assert.equal(await state(page, 'marker'), null);
+    assert.equal(await compact.isVisible(), false);
+    assert.deepEqual(await dockSizes(page), [24, 0, 24, 0]);
+    assert.equal(await page.evaluate(() => scrollY), 140);
+    await resizeFixtureRule(page, '#main-header', '120px');
+    await stepSlide(page, 500);
+    assert.equal(await state(page, 'marker'), 'docked');
+    assert.deepEqual(await dockSizes(page), [60, 0, 60, 0]);
+
+    await stepSlide(page, 500, 119);
+    assert.equal(await state(page, 'marker'), null);
+    assert.equal(await compact.isVisible(), false);
+    assert.equal(await compactAction.evaluate((node) => document.activeElement === node), false);
+    assert.deepEqual(await dockSizes(page), [24, 0, 24, 0]);
+    assert.equal(await page.evaluate(() => window.pageScrollListeners), 1);
+  });
+}
+
+test('restores a compact header at a deep scroll position and suspends it in the editor', async (t) => {
+  const page = await openPage(t, {
+    reducedMotion: 'reduce',
+    markup: `
+      <section>
+        <header id="main-header">Основная шапка</header>
+        <div id="marker" data-ml-dock="top" data-ml-dock-after-header>
+          <nav id="compact" data-ml-dock-content>Компактная шапка</nav>
+        </div>
+      </section>
+      <div class="tail"></div>`,
+    styles: `
+      body { margin: 0; }
+      #main-header { height: 120px; }
+      .tail { height: 1800px; }
+      #marker { --ml-dock-enabled: 1; --ml-dock-scroll-animation: slide; }
+      #compact { height: 40px; }
+    `,
+    setup: () => {
+      document.addEventListener('DOMContentLoaded', () => scrollTo(0, 600));
+    },
+  });
+  const compact = page.locator('#compact');
+  assert.equal(await page.evaluate(() => scrollY), 600);
+  assert.equal(await state(page, 'marker'), 'docked');
+  assert.equal((await box(page, 'compact')).top, 0);
+  assert.equal(await page.locator('#marker').getAttribute('data-ml-dock-sliding'), null);
+  assert.deepEqual(await dockSizes(page), [40, 0, 40, 0]);
+
+  await page.evaluate(() => {
+    window.__inline_editor_enabled = true;
+    document.documentElement.classList.add('editor-mobile-state');
+  });
+  await settle(page);
+  assert.equal(await state(page, 'marker'), 'suspended');
+  assert.equal(await compact.isVisible(), false);
+  assert.equal((await box(page, 'marker')).height, 0);
+  assert.deepEqual(await dockSizes(page), [0, 0, 0, 0]);
+
+  await page.evaluate(() => document.documentElement.classList.add('editor-mobile-only-view'));
+  await settle(page);
+  assert.equal(await state(page, 'marker'), 'docked');
+  assert.equal((await box(page, 'compact')).top, 0);
+  assert.deepEqual(await dockSizes(page), [40, 0, 40, 0]);
 });
