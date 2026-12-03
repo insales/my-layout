@@ -20,8 +20,8 @@ let script;
 before(async () => {
   const { chromium } = require(process.env.MY_LAYOUT_PLAYWRIGHT_PATH || 'playwright');
   [css, script] = await Promise.all([
-    readFile(new URL('../dist/styles/core-css.css', import.meta.url), 'utf8'),
-    readFile(new URL('../dist/scripts/my-layout.js', import.meta.url), 'utf8'),
+    readFile(new URL('../../dist/styles/core-css.css', import.meta.url), 'utf8'),
+    readFile(new URL('../../dist/scripts/my-layout.js', import.meta.url), 'utf8'),
   ]);
   browser = await chromium.launch({ executablePath: process.env.MY_LAYOUT_CHROMIUM_PATH });
 });
@@ -122,14 +122,14 @@ function trackScrollListeners() {
   window.layoutDockScrollListeners = scrollListeners;
 
   EventTarget.prototype.addEventListener = function (type, listener, options) {
-    if (type === 'scroll') {
+    if (type === 'scroll' && (this === window || this === document)) {
       scrollListeners.set(listener, options);
     }
     return addEventListener.call(this, type, listener, options);
   };
 
   EventTarget.prototype.removeEventListener = function (type, listener, options) {
-    if (type === 'scroll') {
+    if (type === 'scroll' && (this === window || this === document)) {
       scrollListeners.delete(listener);
     }
     return removeEventListener.call(this, type, listener, options);
@@ -796,4 +796,383 @@ test('remeasures viewport-relative padding while keeping the dock state', async 
   await settle(page);
   assert.equal(await state(page, 'dock'), 'docked');
   assert.ok(Math.abs((await box(page, 'panel')).height - initialHeight - 2) < 0.05);
+});
+
+test('notifies widgets after committing state and offsets, including reset', async (t) => {
+  const page = await openPage(t, {
+    markup: '<div id="bar" data-ml-dock="top"><div data-ml-dock-content></div></div>',
+    styles: '#bar { --ml-dock-enabled: 1 } #bar > div { height: 40px } body { min-height: 200vh; margin: 0 }',
+    setup: () => {
+      window.events = [];
+      document.addEventListener('ml-dock:statechange', ({ target, detail }) => {
+        const height = getComputedStyle(document.documentElement).getPropertyValue('--ml-dock-top-height');
+        window.events.push([target.id, detail, height.trim()]);
+      });
+      document.addEventListener('ml-dock:offsetchange', ({ detail }) => {
+        window.events.push(detail);
+      });
+    },
+  });
+  const sizes = (height) => ({ topHeight: height, bottomHeight: 0, topOffset: height, bottomOffset: 0 });
+  const transition = (previousState, state) => ({ side: 'top', previousState, state });
+  const readEvents = () => page.evaluate(() => window.events.splice(0));
+
+  assert.deepEqual(await readEvents(), [['bar', transition(null, 'docked'), '40px'], sizes(40)]);
+  await scrollTo(page, 100);
+  await page.evaluate(() => {
+    const bar = document.getElementById('bar');
+    bar.firstElementChild.replaceWith(bar.firstElementChild.cloneNode(true));
+  });
+  await settle(page);
+  assert.deepEqual(await readEvents(), []);
+
+  await page.evaluate(() => { document.querySelector('#bar > div').style.height = '60px'; });
+  await settle(page);
+  assert.deepEqual(await readEvents(), [sizes(60)]);
+
+  await page.evaluate(() => { document.getElementById('bar').style.setProperty('--ml-dock-enabled', '0'); });
+  await settle(page);
+  assert.deepEqual(await readEvents(), [['bar', transition('docked', null), '0px'], sizes(0)]);
+});
+
+test('keeps two top bars at the edge before the scroll frame reaches the manager', async (t) => {
+  const page = await openPage(t, {
+    markup: `
+      <div id="lead"></div>
+      <section id="head">
+        <div id="top-dock" data-ml-dock="top"><div id="first-bar" data-ml-dock-content></div></div>
+        <div id="next-dock" data-ml-dock="top"><div id="second-bar" data-ml-dock-content></div></div>
+      </section>
+      <div id="tail"></div>`,
+    styles: `
+      body { margin: 0; }
+      #lead { height: 180px; }
+      #tail { height: 2400px; }
+      [data-ml-dock] { --ml-dock-enabled: 1; }
+      #first-bar { height: 40px; }
+      #second-bar { height: 30px; }
+    `,
+    setup: () => {
+      const match = window.matchMedia;
+      const requestFrame = window.requestAnimationFrame;
+      window.matchMedia = (query) => query === '(any-pointer: coarse)' ? { matches: true } : match.call(window, query);
+      window.dockFrames = [];
+      window.requestAnimationFrame = (callback) => {
+        if (window.holdDockFrames) {
+          window.dockFrames.push(callback);
+          return 0;
+        }
+        return requestFrame.call(window, callback);
+      };
+      window.paintWithoutDock = () => new Promise((resolve) =>
+        requestFrame.call(window, () => requestFrame.call(window, resolve)));
+      window.resumeDock = () => {
+        window.holdDockFrames = false;
+        for (const callback of window.dockFrames.splice(0)) {
+          requestFrame.call(window, callback);
+        }
+      };
+    },
+  });
+  const docHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+  assert.equal((await box(page, 'tail')).top, 250);
+  assert.equal(docHeight, 2650);
+  assert.equal(await page.locator('[data-ml-dock-bridge]').count(), 2);
+
+  for (const y of [179, 181, 920]) {
+    await page.evaluate(async (position) => {
+      window.holdDockFrames = true;
+      scrollTo(0, position);
+      await window.paintWithoutDock();
+    }, y);
+    const top = Math.max(0, 180 - y);
+    assert.equal((await box(page, 'first-bar')).top, top);
+    assert.equal((await box(page, 'second-bar')).top, top + 40);
+    assert.equal(await state(page, 'top-dock'), null);
+  }
+
+  await page.evaluate(() => window.resumeDock());
+  await settle(page);
+  assert.equal(await state(page, 'top-dock'), 'docked');
+  assert.equal(await state(page, 'next-dock'), 'docked');
+  assert.equal((await box(page, 'first-bar')).top, 0);
+  assert.equal((await box(page, 'second-bar')).top, 40);
+  assert.equal((await box(page, 'tail')).top + 920, 250);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), docHeight);
+});
+
+test('aligns expanded bottom content with a fixed navigation bar as the visual viewport moves', async (t) => {
+  const page = await openPage(t, {
+    viewport: { width: 390, height: 844 },
+    markup: `
+      <div id="legacy-bottom" data-fixed-panels="bottom"><div class="layout"><button>Навигация</button></div></div>
+      <div class="space"></div>
+      <div id="note-dock" data-ml-dock="bottom">
+        <details id="note" data-ml-dock-content>
+          <summary>Заметка</summary><p>Описание заметки</p><button id="action">Сохранить</button>
+        </details>
+      </div>
+      <button id="floating" data-ml-dock-offsets>Вверх</button>`,
+    styles: `
+      #legacy-bottom { bottom: var(--browser-inset, 100px); height: 60px; background: white; }
+      #note-dock { --ml-dock-enabled: 1; }
+      #note { padding: 8px; background: #ffe; }
+      .space { height: 1800px; }
+      #floating { position: fixed; right: 12px; bottom: var(--ml-dock-bottom-offset); }
+    `,
+    setup: () => {
+      const visible = new EventTarget();
+      Object.assign(visible, { height: 744, width: 390, scale: 1, offsetTop: 0, offsetLeft: 0 });
+      Object.defineProperty(window, 'visualViewport', { value: visible });
+      document.addEventListener('DOMContentLoaded', () => {
+        Object.defineProperty(document.documentElement, 'clientHeight', { get: () => visible.height });
+      }, { once: true });
+    },
+  });
+  assert.equal(await state(page, 'note-dock'), 'docked');
+  await page.locator('#note summary').click();
+  await settle(page);
+
+  for (const [height, offsetTop, event] of [[744, 0, 'resize'], [820, 0, 'resize'], [820, 24, 'scroll']]) {
+    await page.evaluate(({ height, offsetTop, event }) => {
+      const visible = window.visualViewport;
+      visible.height = height;
+      visible.offsetTop = offsetTop;
+      const sheet = document.querySelector('#fixture-styles').sheet;
+      const rule = [...sheet.cssRules].find((item) => item.selectorText === '#legacy-bottom');
+      rule.style.setProperty('--browser-inset', `${innerHeight - height - offsetTop}px`);
+      visible.dispatchEvent(new Event(event));
+    }, { height, offsetTop, event });
+    await settle(page);
+    const legacy = await box(page, 'legacy-bottom');
+    const note = await box(page, 'note');
+    const floating = await box(page, 'floating');
+    assert.equal(await page.evaluate(() => innerHeight), 844);
+    assert.equal(legacy.bottom, height + offsetTop);
+    assert.equal(note.bottom, legacy.top);
+    assert.equal(floating.bottom, note.top);
+    assert.ok(Math.abs((await dockSizes(page))[3] - (844 - note.top)) < 0.02);
+    assert.equal(await page.locator('#action').evaluate((action) => {
+      const rect = action.getBoundingClientRect();
+      return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === action;
+    }), true);
+  }
+  await page.locator('#action').click();
+});
+
+test('reveals either scroll direction with hysteresis and protects focused controls and open search', async (t) => {
+  const page = await openPage(t, {
+    markup: `
+      <section>
+        <div id="up" data-ml-dock="top"><div id="up-bar" data-ml-dock-content><input aria-label="Поиск"></div></div>
+        <dialog id="search"><button>Найти</button></dialog>
+      </section>
+      <div id="down" data-ml-dock="top"><div id="down-bar" data-ml-dock-content></div></div>
+      <div id="neighbor" data-ml-dock="top"><div id="neighbor-bar" data-ml-dock-content></div></div>
+      <div class="space"></div>`,
+    styles: `
+      body { margin: 0; }
+      [data-ml-dock] { --ml-dock-enabled: 1; }
+      #up { --ml-dock-show-on-scroll: up; --ml-dock-scroll-threshold: 12px; }
+      #down { --ml-dock-show-on-scroll: down; --ml-dock-scroll-animation: instant; }
+      #up-bar, #down-bar, #neighbor-bar { height: 40px; }
+      .space { height: 1800px; }
+    `,
+    setup: () => {
+      window.directionEvents = [];
+      document.addEventListener('ml-dock:statechange', ({ target, detail }) => {
+        if ('visible' in detail) {
+          const height = getComputedStyle(document.documentElement).getPropertyValue('--ml-dock-top-height').trim();
+          window.directionEvents.push([target.id, detail, height]);
+        }
+      });
+    },
+  });
+  assert.deepEqual(await dockSizes(page), [120, 0, 120, 0]);
+  const concealed = (id) => page.locator(`#${id}`).evaluate((node) =>
+    node.hasAttribute('data-ml-dock-concealed') && node.firstElementChild.inert);
+
+  await scrollTo(page, 200);
+  assert.equal(await concealed('up'), true);
+  assert.equal(await concealed('down'), false);
+  assert.equal((await box(page, 'neighbor-bar')).top, 40);
+  assert.deepEqual(await dockSizes(page), [80, 0, 80, 0]);
+  const firstVisibilityChange = [['up', {
+    side: 'top', previousState: 'docked', state: 'docked', previousVisible: true, visible: false,
+  }, '80px']];
+  assert.deepEqual(await page.evaluate(() => window.directionEvents), firstVisibilityChange);
+
+  await scrollTo(page, 195);
+  assert.equal(await concealed('up'), true);
+  assert.deepEqual(await page.evaluate(() => window.directionEvents), firstVisibilityChange);
+  await scrollTo(page, 187);
+  assert.equal(await concealed('up'), false);
+  assert.equal(await concealed('down'), true);
+  assert.equal(await page.locator('#down').getAttribute('data-ml-dock-sliding'), null);
+  assert.deepEqual(await dockSizes(page), [80, 0, 80, 0]);
+
+  await page.locator('#up input').focus();
+  await scrollTo(page, 230);
+  assert.equal(await concealed('up'), false);
+  assert.equal(await concealed('down'), false);
+  assert.equal((await box(page, 'neighbor-bar')).top, 80);
+  await page.locator('#up input').blur();
+  await settle(page);
+  assert.equal(await concealed('up'), true);
+
+  await scrollTo(page, 200);
+  await page.locator('#search').evaluate((dialog) => dialog.showModal());
+  await scrollTo(page, 260);
+  assert.equal(await concealed('up'), false);
+  await page.locator('#search').evaluate((dialog) => dialog.close());
+  await settle(page);
+  assert.equal(await concealed('up'), true);
+  assert.equal((await box(page, 'neighbor-bar')).top, 40);
+});
+
+test('restores geometry after a widget changes the managed inline variables', async (t) => {
+  const page = await openPage(t, {
+    markup: '<div id="dock" data-ml-dock="top"><div id="panel" data-ml-dock-content></div></div><div class="space"></div>',
+    styles: '#dock { --ml-dock-enabled: 1 } #panel { height: 20px } .space { height: 1800px }',
+  });
+  await scrollTo(page, 400);
+  assert.deepEqual(await dockSizes(page), [20, 0, 20, 0]);
+
+  await page.evaluate(() => {
+    const dock = document.getElementById('dock');
+    dock.style.setProperty('--ml-dock-inset', '99px');
+    dock.style.setProperty('--widget-own-value', '7px');
+    document.documentElement.style.setProperty('--ml-dock-top-offset', '99px');
+  });
+  await settle(page);
+
+  assert.deepEqual(await dockSizes(page), [20, 0, 20, 0]);
+  assert.equal((await box(page, 'panel')).top, 0);
+  assert.equal(await page.locator('#dock').evaluate((dock) => dock.style.getPropertyValue('--widget-own-value')), '7px');
+});
+
+async function stepSlide(page, time, y) {
+  await page.evaluate(({ time, y }) => {
+    window.slideTime = time;
+    if (y !== undefined) {
+      scrollTo(0, y);
+    }
+  }, { time, y });
+  await settle(page);
+}
+
+test('slides a top panel upward and reverses in place while keeping its neighbor aligned', async (t) => {
+  const page = await openPage(t, {
+    markup: `
+      <div id="legacy-top" data-fixed-panels="top"><div class="layout">Служебная полоса</div></div>
+      <div id="outgoing" data-ml-dock="top"><nav id="outgoing-bar" data-ml-dock-content>Меню</nav></div>
+      <div data-ml-dock="top"><div id="neighbor-bar" data-ml-dock-content>Каталог</div></div>
+      <div class="space"></div>`,
+    styles: `
+      body { margin: 0; }
+      #legacy-top { top: 0; height: 24px; }
+      [data-ml-dock] { --ml-dock-enabled: 1; }
+      #outgoing { --ml-dock-show-on-scroll: up; --ml-dock-scroll-animation: slide; }
+      #outgoing-bar { height: 40px; }
+      #neighbor-bar { height: 30px; }
+      .space { height: 1800px; }
+    `,
+    setup: () => {
+      window.slideTime = 0;
+      performance.now = () => window.slideTime;
+    },
+  });
+  const top = async (id) => (await box(page, id)).top;
+  assert.equal(await top('outgoing-bar'), 24);
+  assert.equal(await top('neighbor-bar'), 64);
+
+  await stepSlide(page, 0, 160);
+  await stepSlide(page, 50);
+  assert.equal(await top('outgoing-bar'), 14);
+  assert.equal(await top('neighbor-bar'), 54);
+  assert.deepEqual(await dockSizes(page), [60, 0, 84, 0]);
+  assert.equal(await page.locator('#outgoing-bar').evaluate((node) => getComputedStyle(node).clipPath), 'inset(10px 0px 0px)');
+  assert.equal(await page.locator('#outgoing-bar').evaluate((node) => node.inert), true);
+
+  await stepSlide(page, 50, 130);
+  assert.equal(await top('outgoing-bar'), 14);
+  assert.equal(await top('neighbor-bar'), 54);
+  await stepSlide(page, 75);
+  assert.equal(await top('outgoing-bar'), 19);
+  assert.equal(await top('neighbor-bar'), 59);
+  await stepSlide(page, 100);
+  assert.equal(await top('outgoing-bar'), 24);
+  assert.equal(await top('neighbor-bar'), 64);
+  assert.equal(await page.locator('#outgoing').getAttribute('data-ml-dock-sliding'), null);
+  assert.deepEqual(await dockSizes(page), [70, 0, 94, 0]);
+
+  await stepSlide(page, 100, 160);
+  await stepSlide(page, 300);
+  assert.equal(await top('outgoing-bar'), -16);
+  assert.equal(await top('neighbor-bar'), 24);
+  assert.deepEqual(await dockSizes(page), [30, 0, 54, 0]);
+});
+
+test('slides a bottom panel toward a safe-area navigation bar and honors reduced motion', async (t) => {
+  const page = await openPage(t, {
+    viewport: { width: 390, height: 844 },
+    markup: `
+      <div class="space"></div>
+      <div data-ml-dock="bottom"><div id="neighbor-bar" data-ml-dock-content>Панель рядом</div></div>
+      <div id="outgoing" data-ml-dock="bottom"><div id="outgoing-bar" data-ml-dock-content>Заметка</div></div>
+      <div id="legacy-bottom" data-fixed-panels="bottom"><div class="layout">Навигация</div></div>`,
+    styles: `
+      body { margin: 0; }
+      .space { height: 1800px; }
+      [data-ml-dock] { --ml-dock-enabled: 1; }
+      #outgoing { --ml-dock-show-on-scroll: up; --ml-dock-scroll-animation: slide; }
+      #outgoing-bar { height: 40px; }
+      #neighbor-bar { height: 30px; }
+      #legacy-bottom {
+        bottom: 32px;
+        height: 68px;
+        padding-bottom: 20px;
+        box-sizing: border-box;
+      }
+    `,
+    setup: () => {
+      const visible = new EventTarget();
+      Object.assign(visible, { height: 812, width: 390, scale: 1, offsetTop: 0, offsetLeft: 0 });
+      Object.defineProperty(window, 'visualViewport', { value: visible });
+      window.slideTime = 0;
+      performance.now = () => window.slideTime;
+    },
+  });
+  const nav = await box(page, 'legacy-bottom');
+  assert.equal(nav.height, 68);
+  assert.equal((await box(page, 'outgoing-bar')).bottom, nav.top);
+  assert.deepEqual(await dockSizes(page), [0, 70, 0, 170]);
+
+  await stepSlide(page, 0, 160);
+  await stepSlide(page, 100);
+  const leaving = await box(page, 'outgoing-bar');
+  assert.equal(leaving.bottom - 20, nav.top);
+  assert.equal((await box(page, 'neighbor-bar')).bottom, leaving.top);
+  assert.equal(await page.locator('#outgoing-bar').evaluate((node) => getComputedStyle(node).clipPath), 'inset(0px 0px 20px)');
+  assert.deepEqual(await dockSizes(page), [0, 50, 0, 150]);
+
+  await stepSlide(page, 200);
+  assert.deepEqual(await dockSizes(page), [0, 30, 0, 130]);
+  await stepSlide(page, 200, 130);
+  await stepSlide(page, 250);
+  const returning = await box(page, 'outgoing-bar');
+  assert.equal(returning.bottom - 30, nav.top);
+  assert.equal((await box(page, 'neighbor-bar')).bottom, returning.top);
+  assert.deepEqual(await dockSizes(page), [0, 40, 0, 140]);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await settle(page);
+  assert.equal((await box(page, 'outgoing-bar')).bottom, nav.top);
+  assert.equal(await page.locator('#outgoing').getAttribute('data-ml-dock-sliding'), null);
+  assert.deepEqual(await dockSizes(page), [0, 70, 0, 170]);
+
+  await stepSlide(page, 250, 160);
+  assert.equal(await page.locator('#outgoing').getAttribute('data-ml-dock-sliding'), null);
+  assert.equal((await box(page, 'neighbor-bar')).bottom, nav.top);
+  assert.deepEqual(await dockSizes(page), [0, 30, 0, 130]);
 });

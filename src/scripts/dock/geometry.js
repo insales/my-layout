@@ -1,36 +1,48 @@
-export function stackDocks(docks, edge, boundary, viewportHeight) {
+export function stackDocks(docks, edge, boundary, viewportHeight, viewportTop = 0) {
   const orderedDocks = edge === 'top' ? docks : [...docks].reverse();
   const placements = new Map();
+  const concealed = new Set();
   let height = 0;
 
   for (const dock of orderedDocks) {
     const offset = boundary + height;
-    const reachesEdge = edge === 'top' ? dock.top <= offset : dock.bottom > viewportHeight - offset;
+    const reachesEdge = edge === 'top'
+      ? dock.top <= viewportTop + offset
+      : dock.bottom > viewportTop + viewportHeight - offset;
 
     if (reachesEdge) {
       placements.set(dock.pair, offset);
-      height += dock.height;
+      if (dock.concealed) {
+        concealed.add(dock.pair);
+      }
+      height += visibleDockHeight(dock);
     }
   }
 
-  return { placements, height, offset: boundary + height };
+  return { placements, concealed, height, offset: boundary + height };
 }
 
-export function panelOffsets(panels, { width, height }) {
+export function visibleDockHeight(dock) {
+  return dock.visibleHeight ?? (dock.concealed ? 0 : dock.height);
+}
+
+export function panelOffsets(panels, { width, height, left: viewportLeft = 0, top: viewportTop = 0 }) {
   const offsets = { top: 0, bottom: 0 };
+  const viewportBottom = viewportTop + height;
+  const viewportRight = viewportLeft + width;
 
   for (const { rect, side } of panels) {
-    const top = Math.max(0, rect.top);
-    const bottom = Math.min(height, rect.bottom);
-    const left = Math.max(0, rect.left);
-    const right = Math.min(width, rect.right);
+    const top = Math.max(viewportTop, rect.top);
+    const bottom = Math.min(viewportBottom, rect.bottom);
+    const left = Math.max(viewportLeft, rect.left);
+    const right = Math.min(viewportRight, rect.right);
 
     if (bottom <= top || right <= left) {
       continue;
     }
 
-    const edge = side ?? (top <= height - bottom ? 'top' : 'bottom');
-    const depth = edge === 'top' ? bottom : height - top;
+    const edge = side ?? (top - viewportTop <= viewportBottom - bottom ? 'top' : 'bottom');
+    const depth = edge === 'top' ? bottom - viewportTop : viewportBottom - top;
     offsets[edge] = Math.max(offsets[edge], depth);
   }
 

@@ -33,3 +33,39 @@
   outline: 1px dashed currentColor;
   outline-offset: -1px;
 }
+
+[data-ml-dock-viewport] {
+  position: fixed !important;
+  inset: 0 !important;
+  display: block !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+[data-ml-dock-concealed] > [data-ml-dock-content] {
+  clip-path: inset(50%) !important;
+  pointer-events: none !important;
+}
+
+[data-ml-dock="top"][data-ml-dock-sliding]:not([data-ml-dock-measuring]) > [data-ml-dock-content] {
+  transform: translateY(calc(-1 * var(--ml-dock-slide-distance))) !important;
+  clip-path: inset(var(--ml-dock-slide-distance) 0 0) !important;
+}
+
+[data-ml-dock="bottom"][data-ml-dock-sliding]:not([data-ml-dock-measuring]) > [data-ml-dock-content] {
+  transform: translateY(var(--ml-dock-slide-distance)) !important;
+  clip-path: inset(0 0 var(--ml-dock-slide-distance)) !important;
+}
+
+[data-ml-dock-bridge]:not([data-ml-dock-state="docked"], [data-ml-dock-measuring]) {
+  height: calc(var(--ml-dock-bridge-reserve) + var(--ml-dock-bridge-runway)) !important;
+  margin-bottom: calc(-1 * var(--ml-dock-bridge-runway)) !important;
+  pointer-events: none;
+
+  > [data-ml-dock-content] {
+    position: sticky !important;
+    top: var(--ml-dock-bridge-top) !important;
+    z-index: var(--ml-dock-z-index, var(--zindex-fixed, 1020));
+    pointer-events: auto;
+  }
+}

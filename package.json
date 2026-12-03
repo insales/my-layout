@@ -6,8 +6,8 @@
     "dev": "vite --config build/vite.config.js",
     "build": "webpack --config build/webpack.prod.conf.js",
     "build:pages": "npm run build && node build/build-pages.js",
-    "test": "node --test tests/layout-dock.geometry.test.js",
-    "test:browser": "node --test tests/layout-dock.browser.test.js"
+    "test": "node --test \"tests/unit/**/*.test.js\"",
+    "test:browser": "node --test \"tests/browser/**/*.test.js\""
   },
   "type": "module",
   "author": "...",

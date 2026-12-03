@@ -62,6 +62,7 @@ export function measureNaturalGeometry({ wrapper, content }) {
     deltaTop: rect.top - anchor.top,
     deltaLeft: rect.left - anchor.left,
     reserve: getComputedStyle(wrapper).height,
+    wrapperHeight: anchor.height,
   };
 }
 

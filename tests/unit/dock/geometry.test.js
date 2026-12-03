@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { panelOffsets, stackDocks } from '../src/scripts/dock/geometry.js';
+import { panelOffsets, stackDocks } from '../../../src/scripts/dock/geometry.js';
 
 test('top docks accumulate in document order, including equality at the boundary', () => {
   const docks = [

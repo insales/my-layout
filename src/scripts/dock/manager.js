@@ -1,10 +1,13 @@
-import { stackDocks } from './geometry.js';
+import { advanceSlide, createScrollDirection, shouldConceal, updateDirectionRule } from './direction.js';
+import { stackDocks, visibleDockHeight } from './geometry.js';
 import { findPanels, fixedPanelSelector, isEditing, measurePanels } from './insales.js';
 import {
   dockSelector, findContent, hasFixedContainingBlock, isEnabled,
   measureNaturalGeometry, measuringAttribute, readAnchor, stateAttribute,
 } from './pair.js';
 import { observeResizes } from './resize.js';
+import { bridgeAttribute, canBridgeTop } from './sticky-bridge.js';
+import { createViewportProbe, readVisibleViewport, viewportProbeAttribute } from './visible-viewport.js';
 import { isVisible } from './visibility.js';
 import { readViewport, viewportAffectsGeometry } from './viewport.js';
 
@@ -13,6 +16,13 @@ const discoverySelector = `${dockSelector}, ${offsetsSelector}`;
 const stylesheetSelector = 'style, link[rel~="stylesheet"]';
 const registrationAttributes = new Set(['data-ml-dock', 'data-ml-dock-content', 'data-ml-dock-offsets', 'data-fixed-panels']);
 const sides = ['top', 'bottom'];
+const concealedAttribute = 'data-ml-dock-concealed';
+const slideAttribute = 'data-ml-dock-sliding';
+const bridgeStyles = {
+  '--ml-dock-bridge-reserve': '',
+  '--ml-dock-bridge-runway': '',
+  '--ml-dock-bridge-top': '',
+};
 const clearedPairStyles = {
   '--ml-dock-reserve': '',
   '--ml-dock-inset': '',
@@ -38,7 +48,17 @@ export function startDock() {
 function observeDock() {
   const root = document.documentElement;
   const ownStyles = new WeakMap();
+  const appliedStyles = new WeakMap();
   const createdStyleAttributes = new WeakSet();
+  const inertByDock = new WeakSet();
+  const ownInert = new WeakMap();
+  const visualViewport = window.visualViewport;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let probe;
+  let directionListening = false;
+  let scrollDirection = createScrollDirection();
+  const stateChanges = new Map();
+  let published = { topHeight: 0, bottomHeight: 0, topOffset: 0, bottomOffset: 0 };
   const dirtyPairs = new Set();
   const measuringPairs = [];
   const resizes = observeResizes(dirtyPairs, invalidateConfiguration);
@@ -48,6 +68,7 @@ function observeDock() {
   let measuringOffsets = false;
   let panels = [];
   let panelAncestors = new Set();
+  const panelTransitions = new Map();
   let scrollListening = false;
   let frame = null;
   let viewport;
@@ -135,7 +156,10 @@ function observeDock() {
   }
 
   function isInternalAttributeChange({ target, attributeName, oldValue }) {
-    if (attributeName === stateAttribute || attributeName === measuringAttribute) {
+    if ([stateAttribute, measuringAttribute, concealedAttribute, slideAttribute, bridgeAttribute, viewportProbeAttribute].includes(attributeName)) {
+      return true;
+    }
+    if (attributeName === 'inert' && ownInert.get(target) === target.inert) {
       return true;
     }
     if (attributeName !== 'style') {
@@ -148,6 +172,10 @@ function observeDock() {
   }
 
   function handleAttributeChange({ target, attributeName }) {
+    if (attributeName === 'style') {
+      appliedStyles.delete(target);
+    }
+
     if (registrationAttributes.has(attributeName)) {
       needsDiscovery = true;
       needsResizeTargets = true;
@@ -167,6 +195,9 @@ function observeDock() {
   function handleContentChange(record) {
     const { target, addedNodes, removedNodes } = record;
     const changed = [...addedNodes, ...removedNodes];
+    if (changed.length && changed.every((node) => node.hasAttribute?.(viewportProbeAttribute))) {
+      return;
+    }
     if (record.type === 'childList' && (target.matches?.(dockSelector) || matchesWithin(changed, discoverySelector))) {
       needsDiscovery = true;
       needsResizeTargets = true;
@@ -192,15 +223,18 @@ function observeDock() {
       }
 
       const previous = pairs.get(wrapper);
+      const side = wrapper.dataset.mlDock;
       if (previous?.content === content) {
+        previous.side = side;
         nextPairs.set(wrapper, previous);
       } else {
-        nextPairs.set(wrapper, { wrapper, content, geometry: null });
+        nextPairs.set(wrapper, { wrapper, content, side, geometry: null });
       }
     }
 
     for (const [wrapper, pair] of pairs) {
       if (nextPairs.get(wrapper) !== pair) {
+        removeBridge(pair);
         release(pair);
       }
     }
@@ -236,16 +270,33 @@ function observeDock() {
       dirtyPairs.clear();
     }
 
-    if (measuringOffsets) {
-      placeDocks();
-    }
+    const stacks = measuringOffsets ? placeDocks() : null;
 
     for (const pair of measuringPairs) {
       pair.wrapper.removeAttribute(measuringAttribute);
     }
     measuringPairs.length = 0;
 
-    if (hasPanelTransition()) {
+    const offsets = publishOffsets(stacks);
+    for (const [wrapper, change] of stateChanges) {
+      const state = wrapper.getAttribute(stateAttribute);
+      const visible = !wrapper.hasAttribute(concealedAttribute);
+      const detail = { side: change.side, previousState: change.previousState, state };
+      if (visible !== change.previousVisible) {
+        detail.previousVisible = change.previousVisible;
+        detail.visible = visible;
+      }
+      if (change.previousState !== state || visible !== change.previousVisible) {
+        wrapper.dispatchEvent(new CustomEvent('ml-dock:statechange', { bubbles: true, detail }));
+      }
+    }
+    stateChanges.clear();
+
+    if (offsets) {
+      document.dispatchEvent(new CustomEvent('ml-dock:offsetchange', { detail: offsets }));
+    }
+
+    if (panelTransitions.size) {
       requestFrame();
     }
   }
@@ -265,6 +316,7 @@ function observeDock() {
 
       if (enabledNow) {
         enabled.push(pair);
+        updateDirectionRule(pair);
         if (!suspended && isVisible(pair.content) && !hasFixedContainingBlock(pair.wrapper, containingBlocks)) {
           visible.push(pair);
           continue;
@@ -272,12 +324,13 @@ function observeDock() {
       }
 
       pair.geometry = null;
+      removeBridge(pair);
       release(pair, suspended && enabledNow);
     }
 
     const toMeasure = visible.filter((pair) => needsMeasurement || dirtyPairs.has(pair) || !pair.geometry);
     for (const pair of toMeasure) {
-      if (pair.wrapper.getAttribute(stateAttribute) === 'docked') {
+      if (pair.wrapper.hasAttribute(stateAttribute) || pair.wrapper.hasAttribute(bridgeAttribute)) {
         pair.wrapper.setAttribute(measuringAttribute, '');
         measuringPairs.push(pair);
       }
@@ -285,6 +338,7 @@ function observeDock() {
 
     for (const pair of toMeasure) {
       pair.geometry = measureNaturalGeometry(pair);
+      pair.bridge = canBridgeTop(pair);
     }
 
     activePairs = [];
@@ -292,11 +346,13 @@ function observeDock() {
       if (pair.geometry) {
         activePairs.push(pair);
       } else {
+        removeBridge(pair);
         release(pair);
       }
     }
 
-    measuringOffsets = !suspended && (enabled.length > 0 || hasConsumers);
+    const needsOffsets = !suspended && (enabled.length > 0 || hasConsumers);
+    updateViewportObservation(needsOffsets);
     const nextPanels = measuringOffsets ? findPanels() : [];
     if (!sameNodes(panels, nextPanels)) {
       needsResizeTargets = true;
@@ -309,19 +365,35 @@ function observeDock() {
     }
 
     updateScrollListener(activePairs.length > 0);
-    if (!measuringOffsets) {
-      publishOffsets(null);
-    }
+    updateDirectionObservation(activePairs.some((pair) => pair.direction));
   }
 
   function updatePanels(nextPanels) {
     const hadPanels = panels.length > 0;
+    const previousAncestors = panelAncestors;
     panels = nextPanels;
     panelAncestors = new Set();
 
     for (const panel of panels) {
       for (let ancestor = panel; ancestor; ancestor = ancestor.parentElement) {
         panelAncestors.add(ancestor);
+      }
+    }
+
+    for (const node of panelTransitions.keys()) {
+      if (!panelAncestors.has(node)) {
+        panelTransitions.delete(node);
+      }
+    }
+    for (const node of panelAncestors) {
+      if (previousAncestors.has(node)) {
+        continue;
+      }
+
+      for (const animation of node.getAnimations?.() ?? []) {
+        if ('transitionProperty' in animation && (animation.pending || animation.playState === 'running')) {
+          recordTransition(node, animation.transitionProperty, animation.effect?.pseudoElement ?? '');
+        }
       }
     }
 
@@ -334,21 +406,28 @@ function observeDock() {
   }
 
   function onPanelTransition(event) {
-    if (panelAncestors.has(event.target)) {
-      requestFrame();
+    const { target, propertyName, pseudoElement } = event;
+    if (!panelAncestors.has(target)) {
+      return;
     }
-  }
 
-  function hasPanelTransition() {
-    for (const node of panelAncestors) {
-      const transitions = node.getAnimations?.() ?? [];
-      if (transitions.some((animation) =>
-        'transitionProperty' in animation && (animation.pending || animation.playState === 'running'))) {
-        return true;
+    if (event.type === 'transitionrun') {
+      recordTransition(target, propertyName, pseudoElement);
+    } else {
+      const properties = panelTransitions.get(target);
+      properties?.delete(transitionKey(propertyName, pseudoElement));
+      if (properties?.size === 0) {
+        panelTransitions.delete(target);
       }
     }
+    requestFrame();
+  }
 
-    return false;
+  function recordTransition(node, property, pseudoElement) {
+    if (!panelTransitions.has(node)) {
+      panelTransitions.set(node, new Set());
+    }
+    panelTransitions.get(node).add(transitionKey(property, pseudoElement));
   }
 
   function updateScrollListener(listen) {
@@ -360,23 +439,80 @@ function observeDock() {
     scrollListening = listen;
   }
 
+  function updateViewportObservation(listen) {
+    if (!probe && (pairs.size || hasConsumers)) {
+      probe = createViewportProbe();
+    } else if (probe && !pairs.size && !hasConsumers) {
+      probe.remove();
+      probe = null;
+    }
+
+    if (listen === measuringOffsets) {
+      return;
+    }
+
+    measuringOffsets = listen;
+    if (listen) {
+      visualViewport?.addEventListener('resize', requestFrame);
+      visualViewport?.addEventListener('scroll', requestFrame, { passive: true });
+    } else {
+      visualViewport?.removeEventListener('resize', requestFrame);
+      visualViewport?.removeEventListener('scroll', requestFrame);
+    }
+  }
+
+  function updateDirectionObservation(listen) {
+    if (listen === directionListening) {
+      return;
+    }
+
+    directionListening = listen;
+    if (listen) {
+      document.addEventListener('focusin', requestFrame);
+      document.addEventListener('focusout', requestFrame);
+      reducedMotion.addEventListener('change', requestFrame);
+    } else {
+      document.removeEventListener('focusin', requestFrame);
+      document.removeEventListener('focusout', requestFrame);
+      reducedMotion.removeEventListener('change', requestFrame);
+      scrollDirection = createScrollDirection();
+    }
+  }
+
   function placeDocks() {
-    const viewport = { width: root.clientWidth, height: root.clientHeight };
-    const boundaries = measurePanels(panels, viewport);
+    const visible = readVisibleViewport(probe, visualViewport);
+    const boundaries = measurePanels(panels, visible);
     const docks = { top: [], bottom: [] };
+    const needsFlowHeight = directionListening || activePairs.some((pair) => pair.bridge);
+    const scrollY = needsFlowHeight ? window.scrollY : 0;
+    const flowHeight = needsFlowHeight ? root.scrollHeight : 0;
+    const movement = directionListening ? scrollDirection.sample(scrollY, flowHeight - root.clientHeight) : null;
+    const now = directionListening && !reducedMotion.matches ? performance.now() : null;
 
     for (const pair of activePairs) {
-      docks[pair.wrapper.dataset.mlDock].push(readAnchor(pair));
+      const dock = readAnchor(pair);
+      dock.concealed = movement ? shouldConceal(pair, movement) : false;
+      updateSlide(dock, now);
+      docks[pair.side].push(dock);
     }
 
     const stacks = {};
     for (const side of sides) {
-      stacks[side] = stackDocks(docks[side], side, boundaries[side], viewport.height);
+      stacks[side] = stackDocks(docks[side], side, boundaries[side], visible.height, visible.top);
+    }
+
+    let bridgeTop = boundaries.top + visible.top;
+    for (const dock of docks.top) {
+      prepareBridge(dock, bridgeTop, flowHeight, scrollY);
+      bridgeTop += visibleDockHeight(dock);
     }
 
     for (const side of sides) {
-      for (const { pair, left } of docks[side]) {
-        const offset = stacks[side].placements.get(pair);
+      const stack = stacks[side];
+      const inset = visible.inset[side];
+      for (const dock of docks[side]) {
+        const { pair, left } = dock;
+        const offset = stack.placements.get(pair);
         if (offset === undefined) {
           release(pair);
           continue;
@@ -384,54 +520,165 @@ function observeDock() {
 
         writeStyles(pair.wrapper, {
           '--ml-dock-reserve': pair.geometry.reserve,
-          '--ml-dock-inset': pixels(offset),
-          '--ml-dock-left': pixels(left),
+          '--ml-dock-inset': pixels(offset + inset),
+          '--ml-dock-left': pixels(left - visible.fixedLeft),
           '--ml-dock-width': pixels(pair.geometry.width),
           '--ml-dock-padding': pair.geometry.padding,
         });
-        if (pair.wrapper.getAttribute(stateAttribute) !== 'docked') {
-          pair.wrapper.setAttribute(stateAttribute, 'docked');
+        const displacement = dock.visibleHeight === undefined ? 0 : dock.height - dock.visibleHeight;
+        placeSlide(pair, displacement);
+        changeState(pair, 'docked', stack.concealed.has(pair));
+        if (pair.slide && pair.slide.visible !== pair.slide.target) {
+          requestFrame();
         }
       }
+      stack.offset += inset;
     }
 
-    publishOffsets(stacks);
+    return stacks;
   }
 
-  function release({ wrapper }, suspended = false) {
-    if (suspended) {
-      if (wrapper.getAttribute(stateAttribute) !== 'suspended') {
-        wrapper.setAttribute(stateAttribute, 'suspended');
-      }
-    } else if (wrapper.hasAttribute(stateAttribute)) {
-      wrapper.removeAttribute(stateAttribute);
+  function updateSlide(dock, now) {
+    const { pair } = dock;
+    if (!pair.slides || now === null) {
+      pair.slide = null;
+      return;
     }
 
-    writeStyles(wrapper, clearedPairStyles);
+    const target = dock.concealed ? 0 : 1;
+    if (!pair.slide) {
+      const alreadyDocked = pair.wrapper.getAttribute(stateAttribute) === 'docked';
+      const visible = alreadyDocked ? Number(!pair.wrapper.hasAttribute(concealedAttribute)) : target;
+      pair.slide = { visible, target, time: now };
+    } else {
+      pair.slide = advanceSlide(pair.slide, target, now);
+    }
+    dock.visibleHeight = dock.height * pair.slide.visible;
+  }
+
+  function placeSlide({ wrapper }, displacement) {
+    const displaced = wrapper.hasAttribute(slideAttribute);
+    if (displacement > 0) {
+      writeStyles(wrapper, { '--ml-dock-slide-distance': pixels(displacement) });
+      if (!displaced) {
+        wrapper.setAttribute(slideAttribute, '');
+      }
+    } else if (displaced) {
+      wrapper.removeAttribute(slideAttribute);
+      writeStyles(wrapper, { '--ml-dock-slide-distance': '' });
+    }
+  }
+
+  function prepareBridge({ pair, top, concealed }, inset, flowHeight, scrollY) {
+    const { geometry, wrapper } = pair;
+    const runway = flowHeight - (scrollY + top - geometry.deltaTop + geometry.wrapperHeight);
+    if (!pair.bridge || concealed || runway <= 0) {
+      removeBridge(pair);
+      return;
+    }
+
+    writeStyles(wrapper, {
+      '--ml-dock-bridge-reserve': geometry.reserve,
+      '--ml-dock-bridge-runway': pixels(runway),
+      '--ml-dock-bridge-top': pixels(inset),
+    });
+    if (!wrapper.hasAttribute(bridgeAttribute)) {
+      wrapper.setAttribute(bridgeAttribute, '');
+    }
+  }
+
+  function removeBridge({ wrapper }) {
+    if (wrapper.hasAttribute(bridgeAttribute)) {
+      wrapper.removeAttribute(bridgeAttribute);
+      writeStyles(wrapper, bridgeStyles);
+    }
+  }
+
+  function release(pair, suspended = false) {
+    pair.slide = null;
+    placeSlide(pair, 0);
+    changeState(pair, suspended ? 'suspended' : null);
+    writeStyles(pair.wrapper, clearedPairStyles);
+  }
+
+  function changeState(pair, state, concealed = false) {
+    const { wrapper, content } = pair;
+    const previousState = wrapper.getAttribute(stateAttribute);
+    const wasConcealed = wrapper.hasAttribute(concealedAttribute);
+    if (previousState === state && wasConcealed === concealed) {
+      return;
+    }
+
+    if (!stateChanges.has(wrapper)) {
+      stateChanges.set(wrapper, { side: pair.side, previousState, previousVisible: !wasConcealed });
+    }
+    if (previousState !== state) {
+      if (state === null) {
+        wrapper.removeAttribute(stateAttribute);
+      } else {
+        wrapper.setAttribute(stateAttribute, state);
+      }
+    }
+
+    if (wasConcealed !== concealed) {
+      wrapper.toggleAttribute(concealedAttribute, concealed);
+      if (concealed && !content.inert) {
+        content.inert = true;
+        inertByDock.add(content);
+        ownInert.set(content, true);
+      } else if (!concealed && inertByDock.has(content)) {
+        content.inert = false;
+        inertByDock.delete(content);
+        ownInert.set(content, false);
+      }
+    }
   }
 
   function publishOffsets(stacks) {
     const properties = {};
+    const offsets = {
+      topHeight: stacks?.top.height ?? 0,
+      bottomHeight: stacks?.bottom.height ?? 0,
+      topOffset: stacks?.top.offset ?? 0,
+      bottomOffset: stacks?.bottom.offset ?? 0,
+    };
     for (const side of sides) {
       for (const property of ['height', 'offset']) {
         properties[`--ml-dock-${side}-${property}`] = stacks ? pixels(stacks[side][property]) : '';
       }
     }
     writeStyles(root, properties);
+
+    if (Object.keys(offsets).some((key) => offsets[key] !== published[key])) {
+      published = offsets;
+      return { ...offsets };
+    }
+    return null;
   }
 
   function writeStyles(node, properties) {
-    const hadStyle = node.hasAttribute('style');
+    let applied = appliedStyles.get(node);
+    if (!applied) {
+      applied = new Map();
+      appliedStyles.set(node, applied);
+    }
+
+    let hadStyle;
     let changed = false;
     for (const [property, value] of Object.entries(properties)) {
-      if (node.style.getPropertyValue(property) !== value) {
-        if (value) {
-          node.style.setProperty(property, value);
-        } else {
-          node.style.removeProperty(property);
-        }
-        changed = true;
+      const current = applied.has(property) ? applied.get(property) : node.style.getPropertyValue(property);
+      applied.set(property, value);
+      if (current === value) {
+        continue;
       }
+
+      hadStyle ??= node.hasAttribute('style');
+      if (value) {
+        node.style.setProperty(property, value);
+      } else {
+        node.style.removeProperty(property);
+      }
+      changed = true;
     }
 
     if (changed) {
@@ -461,4 +708,8 @@ function withoutViewportHeight(style) {
 
 function pixels(value) {
   return `${value}px`;
+}
+
+function transitionKey(property, pseudoElement) {
+  return `${pseudoElement}:${property}`;
 }
