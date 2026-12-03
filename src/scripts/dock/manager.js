@@ -16,6 +16,7 @@ const discoverySelector = `${dockSelector}, ${offsetsSelector}`;
 const stylesheetSelector = 'style, link[rel~="stylesheet"]';
 const registrationAttributes = new Set(['data-ml-dock', 'data-ml-dock-content', 'data-ml-dock-offsets', 'data-fixed-panels']);
 const sides = ['top', 'bottom'];
+const scrollRoundingTolerance = 1;
 const concealedAttribute = 'data-ml-dock-concealed';
 const slideAttribute = 'data-ml-dock-sliding';
 const bridgeStyles = {
@@ -252,6 +253,12 @@ function observeDock() {
       needsDiscovery = false;
     }
 
+    const scroll = measuringOffsets || pairs.size || hasConsumers ? readRootScroll() : null;
+    if (scroll && (scroll.y < -scrollRoundingTolerance || scroll.y > scroll.maximum + scrollRoundingTolerance)) {
+      requestFrame();
+      return;
+    }
+
     if (pairs.size && (viewportChanged || !viewport)) {
       const current = readViewport(pairs.values());
       if (viewportAffectsGeometry(viewport, current)) {
@@ -270,7 +277,7 @@ function observeDock() {
       dirtyPairs.clear();
     }
 
-    const stacks = measuringOffsets ? placeDocks() : null;
+    const stacks = measuringOffsets ? placeDocks(scroll) : null;
 
     for (const pair of measuringPairs) {
       pair.wrapper.removeAttribute(measuringAttribute);
@@ -299,6 +306,11 @@ function observeDock() {
     if (panelTransitions.size) {
       requestFrame();
     }
+  }
+
+  function readRootScroll() {
+    const height = root.scrollHeight;
+    return { y: window.scrollY, height, maximum: Math.max(0, height - root.clientHeight) };
   }
 
   function configure() {
@@ -479,14 +491,11 @@ function observeDock() {
     }
   }
 
-  function placeDocks() {
+  function placeDocks({ y: scrollY, height: flowHeight, maximum }) {
     const visible = readVisibleViewport(probe, visualViewport);
     const boundaries = measurePanels(panels, visible);
     const docks = { top: [], bottom: [] };
-    const needsFlowHeight = directionListening || activePairs.some((pair) => pair.bridge);
-    const scrollY = needsFlowHeight ? window.scrollY : 0;
-    const flowHeight = needsFlowHeight ? root.scrollHeight : 0;
-    const scrollDelta = directionListening ? scrollSampler.sample(scrollY, flowHeight - root.clientHeight) : 0;
+    const scrollDelta = directionListening ? scrollSampler.sample(scrollY, maximum) : 0;
     const now = directionListening && !reducedMotion.matches ? performance.now() : null;
 
     for (const pair of activePairs) {

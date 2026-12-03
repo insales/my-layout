@@ -1271,3 +1271,88 @@ test('restarts the direction threshold when a bottom panel docks again', async (
   await scrollTo(page, 507);
   assert.equal(await concealed(), true);
 });
+
+test('holds the dock geometry through root rubber-band frames and applies the settled viewport', async (t) => {
+  const page = await openPage(t, {
+    viewport: { width: 390, height: 844 },
+    markup: `
+      <div id="fixed-control"></div>
+      <div id="header" data-ml-dock="top"><div id="header-bar" data-ml-dock-content>Меню</div></div>
+      <div id="links" data-ml-dock="top"><div id="links-bar" data-ml-dock-content>Ссылки</div></div>
+      <div class="space"></div>
+      <div id="legacy-bottom" data-fixed-panels="bottom"><div class="layout">Навигация</div></div>
+      <button id="floating" data-ml-dock-offsets>Вверх</button>`,
+    styles: `
+      body { margin: 0; }
+      #fixed-control { position: fixed; top: 0; right: 0; width: 4px; height: 4px; }
+      [data-ml-dock] { --ml-dock-enabled: 1; }
+      #header { --ml-dock-show-on-scroll: up; }
+      #header-bar, #links-bar { height: 40px; }
+      .space { height: 1800px; }
+      #legacy-bottom { bottom: var(--browser-inset, 0px); height: 60px; }
+      #floating { position: fixed; right: 12px; bottom: var(--ml-dock-bottom-offset); }
+    `,
+    setup: () => {
+      const match = window.matchMedia;
+      window.matchMedia = (query) => query === '(any-pointer: coarse)' ? { matches: true } : match.call(window, query);
+      const viewport = new EventTarget();
+      Object.assign(viewport, { height: 844, width: 390, scale: 1, offsetTop: 0, offsetLeft: 0 });
+      Object.defineProperty(window, 'visualViewport', { value: viewport });
+      const getScrollY = Object.getOwnPropertyDescriptor(window, 'scrollY').get;
+      Object.defineProperty(window, 'scrollY', { get: () => window.bounceY ?? getScrollY.call(window) });
+      window.dockEvents = [];
+      for (const type of ['ml-dock:statechange', 'ml-dock:offsetchange']) {
+        document.addEventListener(type, (event) => window.dockEvents.push(event.detail));
+      }
+    },
+  });
+  const concealed = () => page.locator('#header').evaluate((node) => node.hasAttribute('data-ml-dock-concealed'));
+  const scene = ({ bounceY, height, top, browserInset }) => page.evaluate((sample) => {
+    window.bounceY = sample.bounceY;
+    visualViewport.height = sample.height;
+    visualViewport.offsetTop = sample.top;
+    if (sample.browserInset !== undefined) {
+      const sheet = document.querySelector('#fixture-styles').sheet;
+      const rule = [...sheet.cssRules].find((item) => item.selectorText === '#legacy-bottom');
+      rule.style.setProperty('--browser-inset', `${sample.browserInset}px`);
+    }
+    visualViewport.dispatchEvent(new Event('resize'));
+  }, { bounceY, height, top, browserInset });
+
+  await page.evaluate(() => { window.dockEvents.length = 0; });
+  await scene({ bounceY: -105, height: 820, top: -105 });
+  await settle(page);
+  assert.deepEqual(await dockSizes(page), [80, 0, 80, 60]);
+  assert.equal((await box(page, 'floating')).bottom, 784);
+  assert.deepEqual(await page.evaluate(() => window.dockEvents), []);
+
+  await scene({ bounceY: null, height: 844, top: 0 });
+  await settle(page);
+  const maxScroll = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight);
+  await scrollTo(page, maxScroll);
+  assert.equal(await concealed(), true);
+  assert.equal((await box(page, 'links-bar')).top, 0);
+  const bridge = () => page.locator('#links').evaluate((node) => [
+    node.style.getPropertyValue('--ml-dock-bridge-top'), node.style.getPropertyValue('--ml-dock-bridge-runway'),
+  ]);
+  const settledBridge = await bridge();
+  assert.equal(settledBridge[0], '0px');
+  assert.notEqual(settledBridge[1], '');
+
+  await page.evaluate(() => { window.dockEvents.length = 0; });
+  await scene({ bounceY: maxScroll + 110, height: 640, top: 170 });
+  await settle(page);
+  assert.equal((await box(page, 'fixed-control')).top, 0);
+  assert.equal((await box(page, 'links-bar')).top, 0);
+  assert.deepEqual(await bridge(), settledBridge);
+  assert.equal(await concealed(), true);
+  assert.deepEqual(await dockSizes(page), [40, 0, 40, 60]);
+  assert.deepEqual(await page.evaluate(() => window.dockEvents), []);
+
+  await scene({ bounceY: null, height: 780, top: 24, browserInset: 40 });
+  await settle(page);
+  assert.equal((await box(page, 'links-bar')).top, 24);
+  assert.equal((await box(page, 'floating')).bottom, 744);
+  assert.deepEqual(await dockSizes(page), [40, 0, 64, 100]);
+  assert.equal(await concealed(), true);
+});
