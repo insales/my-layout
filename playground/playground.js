@@ -32,7 +32,7 @@ function readLocation() {
   const params = new URLSearchParams(query);
   for (const control of controls) {
     const key = control.dataset.setting;
-    if (!params.has(key)) continue;
+    if (!(key in settings) || !params.has(key)) continue;
     if (control.type === 'checkbox') settings[key] = params.get(key) === '1';
     else {
       const value = Number(params.get(key));
@@ -79,6 +79,7 @@ function syncControls() {
   for (const swatch of document.querySelectorAll('[data-color]')) {
     swatch.setAttribute('aria-pressed', swatch.dataset.color === settings.background ? 'true' : 'false');
   }
+  document.getElementById('dock-settings').hidden = !('dockEnabled' in example.settings);
   document.getElementById('grid-settings').hidden = !example.grid;
   for (const button of document.querySelectorAll('[data-viewport]')) button.setAttribute('aria-pressed', button.dataset.viewport === viewport ? 'true' : 'false');
 }
@@ -129,11 +130,12 @@ function sizePreview() {
   const availableWidth = Math.max(1, stage.clientWidth - 40);
   const width = viewport === 'fluid' ? availableWidth : Number(viewport);
   const scale = Math.min(1, availableWidth / width);
+  const height = 'dockEnabled' in example.settings ? 460 : frameHeight;
   frame.style.width = `${width}px`;
-  frame.style.height = `${frameHeight}px`;
+  frame.style.height = `${height}px`;
   frame.style.transform = `scale(${scale})`;
   canvas.style.width = `${width * scale}px`;
-  canvas.style.height = `${frameHeight * scale}px`;
+  canvas.style.height = `${height * scale}px`;
   document.getElementById('viewport-label').textContent = `${Math.round(width)} px${width < 768 ? ' · мобильный' : ' · десктоп'}${scale < 1 ? ` · масштаб ${Math.round(scale * 100)}%` : ''}`;
 }
 

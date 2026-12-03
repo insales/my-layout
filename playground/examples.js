@@ -1,3 +1,4 @@
+import { dockStack, dockOffsets } from './dock-examples.js';
 import { getPalette } from './themes.js';
 
 const defaults = {
@@ -197,7 +198,7 @@ const elements = {
 @media (max-width: 767px) { .demo-elements { grid-template-columns: 1fr; gap: 28px; } }`,
 };
 
-export const examples = [catalog, hero, journal, subscribe, images, elements];
+export const examples = [catalog, hero, journal, subscribe, images, elements, dockStack, dockOffsets];
 export const getExample = (id) => examples.find((example) => example.id === id) || catalog;
 export function getDefaults(example, appearance) {
   const palette = getPalette(appearance);
@@ -223,6 +224,7 @@ export function getHTML(example, settings) {
     '--layout-pt-mobile-px': `${settings.mobileTop}px`,
     '--layout-pb-mobile-px': `${settings.mobileBottom}px`,
   };
+  if ('dockEnabled' in example.settings) variables['--ml-dock-enabled'] = settings.dockEnabled ? '1' : '0';
   if (settings.wideBg) variables['--layout-wide-bg'] = 'true';
   if (settings.wideContent) variables['--layout-wide-content'] = 'true';
   if (settings.edge) variables['--layout-edge'] = 'true';

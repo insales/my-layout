@@ -4,6 +4,7 @@ import { getPalette } from './themes.js';
 const root = document.getElementById('example-root');
 const style = document.getElementById('example-style');
 let cartCount = 0;
+let renderedExample;
 
 function render(id, settings, appearance) {
   const example = getExample(id);
@@ -13,6 +14,10 @@ function render(id, settings, appearance) {
   document.body.style.background = palette.background;
   style.textContent = getCSS(example, appearance);
   root.innerHTML = getHTML(example, settings);
+  if (renderedExample !== example.id) {
+    window.scrollTo(0, 0);
+    renderedExample = example.id;
+  }
   document.title = `${example.title} — my-layout`;
   cartCount = 0;
   reportSize();

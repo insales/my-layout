@@ -1,0 +1,88 @@
+export const dockSelector = '[data-ml-dock="top"], [data-ml-dock="bottom"]';
+export const stateAttribute = 'data-ml-dock-state';
+export const measuringAttribute = 'data-ml-dock-measuring';
+
+const contentSelector = '[data-ml-dock-content]';
+const fixedContainingBlockProperties = [
+  'transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdrop-filter',
+];
+const contentTransformProperties = ['transform', 'translate', 'rotate', 'scale'];
+const willChangeProperties = new Set([...fixedContainingBlockProperties, 'contain', 'content-visibility']);
+
+export function findContent(wrapper) {
+  const contents = [...wrapper.children].filter((child) => child.matches(contentSelector));
+  if (contents.length === 1) {
+    return contents[0];
+  }
+
+  return null;
+}
+
+export function isEnabled(wrapper) {
+  const value = getComputedStyle(wrapper).getPropertyValue('--ml-dock-enabled').trim();
+  return value === '1' || value === 'true';
+}
+
+export function hasFixedContainingBlock(wrapper, containingBlocks) {
+  for (let ancestor = wrapper; ancestor; ancestor = ancestor.parentElement) {
+    if (!containingBlocks.has(ancestor)) {
+      const style = getComputedStyle(ancestor);
+      const hasEffect = fixedContainingBlockProperties.some((property) => hasEffectOn(style, property));
+      const hasContainment = /\b(layout|paint|strict|content)\b/.test(style.contain) ||
+        style.contentVisibility === 'auto' || style.contentVisibility === 'hidden';
+      const anticipatesEffect = style.willChange.split(',').some((property) => willChangeProperties.has(property.trim()));
+      containingBlocks.set(ancestor, hasEffect || hasContainment || anticipatesEffect);
+    }
+
+    if (containingBlocks.get(ancestor)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function measureNaturalGeometry({ wrapper, content }) {
+  const style = getComputedStyle(content);
+  if (style.position === 'absolute' || style.position === 'fixed' ||
+      contentTransformProperties.some((property) => hasEffectOn(style, property))) {
+    return null;
+  }
+
+  const rect = content.getBoundingClientRect();
+  const anchor = wrapper.getBoundingClientRect();
+  if (rect.height <= 0 || rect.width <= 0 || anchor.width <= 0) {
+    return null;
+  }
+
+  return {
+    height: rect.height,
+    width: fixedWidth(style, rect.width),
+    padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft].join(' '),
+    deltaTop: rect.top - anchor.top,
+    deltaLeft: rect.left - anchor.left,
+    reserve: getComputedStyle(wrapper).height,
+  };
+}
+
+function hasEffectOn(style, property) {
+  const value = style.getPropertyValue(property);
+  return value !== '' && value !== 'none';
+}
+
+function fixedWidth(style, borderBoxWidth) {
+  if (style.boxSizing === 'border-box') {
+    return borderBoxWidth;
+  }
+
+  const horizontalInsets = [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth];
+  return Math.max(0, borderBoxWidth - horizontalInsets.reduce((total, width) => total + parseFloat(width), 0));
+}
+
+export function readAnchor(pair) {
+  const anchor = pair.wrapper.getBoundingClientRect();
+  const { deltaTop, deltaLeft, height } = pair.geometry;
+  const top = anchor.top + deltaTop;
+
+  return { pair, top, bottom: top + height, left: anchor.left + deltaLeft, height };
+}

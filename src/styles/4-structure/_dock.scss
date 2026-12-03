@@ -1,0 +1,35 @@
+:root {
+  --ml-dock-top-height: 0px;
+  --ml-dock-bottom-height: 0px;
+  --ml-dock-top-offset: 0px;
+  --ml-dock-bottom-offset: 0px;
+}
+
+[data-ml-dock][data-ml-dock-state="docked"]:not([data-ml-dock-measuring]) {
+  height: var(--ml-dock-reserve) !important;
+
+  > [data-ml-dock-content] {
+    position: fixed !important;
+    inset: auto !important;
+    left: var(--ml-dock-left) !important;
+    width: var(--ml-dock-width) !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: var(--ml-dock-padding) !important;
+    z-index: var(--ml-dock-z-index, var(--zindex-fixed, 1020));
+  }
+}
+
+[data-ml-dock="top"][data-ml-dock-state="docked"]:not([data-ml-dock-measuring]) > [data-ml-dock-content] {
+  top: var(--ml-dock-inset) !important;
+}
+
+[data-ml-dock="bottom"][data-ml-dock-state="docked"]:not([data-ml-dock-measuring]) > [data-ml-dock-content] {
+  bottom: var(--ml-dock-inset) !important;
+}
+
+[data-ml-dock][data-ml-dock-state="suspended"] > [data-ml-dock-content] {
+  outline: 1px dashed currentColor;
+  outline-offset: -1px;
+}

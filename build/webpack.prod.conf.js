@@ -9,7 +9,4 @@ export default merge(baseWebpackConfig, {
   output: {
     clean: true,
   },
-  optimization: {
-    minimize: false,
-  },
 });
