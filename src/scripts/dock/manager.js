@@ -1,4 +1,4 @@
-import { advanceSlide, createScrollSampler, shouldConceal, updateDirectionRule } from './direction.js';
+import { advanceSlide, createScrollSampler, planTopRecall, shouldConceal, updateDirectionRule } from './direction.js';
 import { stackDocks, visibleDockHeight } from './geometry.js';
 import { findPanels, fixedPanelSelector, isEditing, measurePanels } from './insales.js';
 import {
@@ -499,21 +499,21 @@ function observeDock() {
     const now = directionListening && !reducedMotion.matches ? performance.now() : null;
 
     for (const pair of activePairs) {
-      const dock = readAnchor(pair);
-      dock.concealed = shouldConceal(pair, scrollDelta);
-      updateSlide(dock, now);
-      docks[pair.side].push(dock);
+      docks[pair.side].push(readAnchor(pair));
     }
 
     const stacks = {};
     for (const side of sides) {
-      stacks[side] = stackDocks(docks[side], side, boundaries[side], visible.height, visible.top);
+      stacks[side] = stackDocks(docks[side], side, boundaries[side], visible.height, visible.top,
+        (dock, edge, reachesEdge) => prepareDock(dock, edge, reachesEdge, scrollDelta, now));
     }
 
     let bridgeTop = boundaries.top + visible.top;
     for (const dock of docks.top) {
       prepareBridge(dock, bridgeTop, flowHeight, scrollY);
-      bridgeTop += visibleDockHeight(dock);
+      if (!dock.pair.recallsOnScroll || stacks.top.placements.has(dock.pair)) {
+        bridgeTop += visibleDockHeight(dock);
+      }
     }
 
     for (const side of sides) {
@@ -534,9 +534,10 @@ function observeDock() {
           '--ml-dock-width': pixels(pair.geometry.width),
           '--ml-dock-padding': pair.geometry.padding,
         });
+        const concealed = stack.concealed.has(pair);
         const displacement = dock.visibleHeight === undefined ? 0 : dock.height - dock.visibleHeight;
-        placeSlide(pair, displacement);
-        changeState(pair, 'docked', stack.concealed.has(pair));
+        placeSlide(pair, displacement, concealed);
+        changeState(pair, 'docked', concealed);
         if (pair.slide && pair.slide.visible !== pair.slide.target) {
           requestFrame();
         }
@@ -547,7 +548,19 @@ function observeDock() {
     return stacks;
   }
 
-  function updateSlide(dock, now) {
+  function prepareDock(dock, edge, reachesEdge, scrollDelta, now) {
+    const { pair } = dock;
+    const plan = pair.recallsOnScroll ? planTopRecall(dock, edge, scrollDelta) : 'dock';
+    if (!reachesEdge || plan === 'flow') {
+      return false;
+    }
+
+    dock.concealed = shouldConceal(pair, scrollDelta);
+    updateSlide(dock, now, plan === 'recall');
+    return true;
+  }
+
+  function updateSlide(dock, now, recalled) {
     const { pair } = dock;
     if (!pair.slides || now === null) {
       pair.slide = null;
@@ -557,7 +570,12 @@ function observeDock() {
     const target = dock.concealed ? 0 : 1;
     if (!pair.slide) {
       const alreadyDocked = pair.wrapper.getAttribute(stateAttribute) === 'docked';
-      const visible = alreadyDocked ? Number(!pair.wrapper.hasAttribute(concealedAttribute)) : target;
+      let visible = target;
+      if (alreadyDocked) {
+        visible = Number(!pair.wrapper.hasAttribute(concealedAttribute));
+      } else if (recalled) {
+        visible = 0;
+      }
       pair.slide = { visible, target, time: now };
     } else {
       pair.slide = advanceSlide(pair.slide, target, now);
@@ -565,14 +583,14 @@ function observeDock() {
     dock.visibleHeight = dock.height * pair.slide.visible;
   }
 
-  function placeSlide({ wrapper }, displacement) {
-    const displaced = wrapper.hasAttribute(slideAttribute);
-    if (displacement > 0) {
+  function placeSlide({ wrapper, slide }, displacement, concealed = false) {
+    const hasSlideStyle = wrapper.hasAttribute(slideAttribute);
+    if (slide && (concealed || displacement > 0)) {
       writeStyles(wrapper, { '--ml-dock-slide-distance': pixels(displacement) });
-      if (!displaced) {
+      if (!hasSlideStyle) {
         wrapper.setAttribute(slideAttribute, '');
       }
-    } else if (displaced) {
+    } else if (hasSlideStyle) {
       wrapper.removeAttribute(slideAttribute);
       writeStyles(wrapper, { '--ml-dock-slide-distance': '' });
     }
@@ -581,7 +599,7 @@ function observeDock() {
   function prepareBridge({ pair, top, concealed }, inset, flowHeight, scrollY) {
     const { geometry, wrapper } = pair;
     const runway = flowHeight - (scrollY + top - geometry.deltaTop + geometry.wrapperHeight);
-    if (!pair.bridge || concealed || runway <= 0) {
+    if (!pair.bridge || pair.recallsOnScroll || concealed || runway <= 0) {
       removeBridge(pair);
       return;
     }
@@ -604,6 +622,9 @@ function observeDock() {
   }
 
   function release(pair, suspended = false) {
+    if (!pair.geometry || pair.wrapper.hasAttribute(stateAttribute)) {
+      pair.recallDistance = null;
+    }
     pair.directionTravel = null;
     pair.slide = null;
     placeSlide(pair, 0);

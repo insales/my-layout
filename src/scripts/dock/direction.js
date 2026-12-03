@@ -28,10 +28,13 @@ export function updateDirectionRule(pair) {
     ? Math.max(1, parseFloat(thresholdValue))
     : defaultThreshold;
 
-  if (pair.direction !== direction || pair.threshold !== threshold) {
+  const recallsOnScroll = pair.side === 'top' && direction === 'up';
+  if (pair.direction !== direction || pair.threshold !== threshold || pair.recallsOnScroll !== recallsOnScroll) {
     pair.directionTravel = null;
+    pair.recallDistance = null;
   }
   pair.direction = direction;
+  pair.recallsOnScroll = recallsOnScroll;
   pair.threshold = threshold;
   pair.slides = direction !== null && style.getPropertyValue('--ml-dock-scroll-animation').trim() === 'slide';
   pair.keepVisible = ['1', 'true'].includes(style.getPropertyValue('--ml-dock-keep-visible').trim());
@@ -46,6 +49,33 @@ export function advanceSlide(slide, target, time) {
     : Math.max(slide.target, slide.visible - distance);
 
   return { visible, target, time };
+}
+
+export function planTopRecall({ pair, top, bottom }, edge, scrollDelta) {
+  if (top >= edge) {
+    pair.recallDistance = null;
+    return 'flow';
+  }
+
+  if (pair.wrapper.getAttribute(stateAttribute) === 'docked' || keepsDirectionVisible(pair)) {
+    return 'dock';
+  }
+
+  if (bottom > edge) {
+    pair.recallDistance = null;
+    return 'flow';
+  }
+
+  if (pair.recallDistance == null || scrollDelta > 0) {
+    pair.recallDistance = 0;
+  } else {
+    pair.recallDistance -= scrollDelta;
+  }
+  if (pair.recallDistance >= pair.threshold) {
+    return 'recall';
+  }
+
+  return 'flow';
 }
 
 export function shouldConceal(pair, scrollDelta) {
@@ -67,10 +97,11 @@ export function shouldConceal(pair, scrollDelta) {
     }
   }
 
-  if (!pair.directionTravel?.hidden || pair.keepVisible || pair.content.contains(document.activeElement)) {
-    return false;
-  }
+  return Boolean(pair.directionTravel?.hidden) && !keepsDirectionVisible(pair);
+}
 
-  return !pair.content.querySelector('[aria-expanded="true"]') &&
-    !pair.overlayScope?.querySelector(openOverlaySelector);
+function keepsDirectionVisible(pair) {
+  return pair.keepVisible || pair.content.contains(document.activeElement) ||
+    Boolean(pair.content.querySelector('[aria-expanded="true"]')) ||
+    Boolean(pair.overlayScope?.querySelector(openOverlaySelector));
 }

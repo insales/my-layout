@@ -988,26 +988,26 @@ test('reveals either scroll direction with hysteresis and protects focused contr
       });
     },
   });
-  assert.deepEqual(await dockSizes(page), [120, 0, 120, 0]);
+  assert.deepEqual(await dockSizes(page), [0, 0, 0, 0]);
   const concealed = (id) => page.locator(`#${id}`).evaluate((node) =>
     node.hasAttribute('data-ml-dock-concealed') && node.firstElementChild.inert);
 
   await scrollTo(page, 200);
-  assert.equal(await concealed('up'), true);
+  assert.equal(await state(page, 'up'), null);
+  assert.equal(await concealed('up'), false);
   assert.equal(await concealed('down'), false);
   assert.equal((await box(page, 'neighbor-bar')).top, 40);
   assert.deepEqual(await dockSizes(page), [80, 0, 80, 0]);
-  const firstVisibilityChange = [['up', {
-    side: 'top', previousState: 'docked', state: 'docked', previousVisible: true, visible: false,
-  }, '80px']];
-  assert.deepEqual(await page.evaluate(() => window.directionEvents), firstVisibilityChange);
-
   await scrollTo(page, 195);
-  assert.equal(await concealed('up'), true);
-  assert.deepEqual(await page.evaluate(() => window.directionEvents), firstVisibilityChange);
+  assert.equal(await state(page, 'up'), null);
+  assert.deepEqual(await page.evaluate(() => window.directionEvents), []);
   await scrollTo(page, 187);
+  assert.equal(await state(page, 'up'), 'docked');
   assert.equal(await concealed('up'), false);
   assert.equal(await concealed('down'), true);
+  assert.deepEqual(await page.evaluate(() => window.directionEvents), [['down', {
+    side: 'top', previousState: 'docked', state: 'docked', previousVisible: true, visible: false,
+  }, '80px']]);
   assert.equal(await page.locator('#down').getAttribute('data-ml-dock-sliding'), null);
   assert.deepEqual(await dockSizes(page), [80, 0, 80, 0]);
 
@@ -1073,7 +1073,7 @@ test('slides a top panel upward and reverses in place while keeping its neighbor
       #legacy-top { top: 0; height: 24px; }
       [data-ml-dock] { --ml-dock-enabled: 1; }
       #outgoing { --ml-dock-show-on-scroll: up; --ml-dock-scroll-animation: slide; }
-      #outgoing-bar { height: 40px; }
+      #outgoing-bar { height: 40px; background: #193b4a; }
       #neighbor-bar { height: 30px; }
       .space { height: 1800px; }
     `,
@@ -1086,28 +1086,53 @@ test('slides a top panel upward and reverses in place while keeping its neighbor
   assert.equal(await top('outgoing-bar'), 24);
   assert.equal(await top('neighbor-bar'), 64);
 
-  await stepSlide(page, 0, 160);
-  await stepSlide(page, 50);
+  await stepSlide(page, 0, 220);
+  assert.equal(await state(page, 'outgoing'), null);
+  await stepSlide(page, 0, 200);
+  assert.equal(await state(page, 'outgoing'), 'docked');
+  assert.deepEqual(await dockSizes(page), [30, 0, 54, 0]);
+  await stepSlide(page, 200);
+  assert.equal(await top('outgoing-bar'), 24);
+  assert.equal(await top('neighbor-bar'), 64);
+
+  await stepSlide(page, 200, 230);
+  assert.equal(await state(page, 'outgoing'), 'docked');
+  assert.equal(await page.locator('#outgoing').getAttribute('data-ml-dock-concealed'), '');
+  const firstFrame = await page.screenshot({ clip: { x: 120, y: 37, width: 1, height: 1 } });
+  const pixel = await page.evaluate(async (png) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${png}`;
+    await image.decode();
+
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    return Array.from(context.getImageData(0, 0, 1, 1).data);
+  }, firstFrame.toString('base64'));
+  assert.deepEqual(pixel, [25, 59, 74, 255], 'the first frame of the slide still paints the outgoing panel');
+  assert.equal(await top('neighbor-bar'), 64);
+
+  await stepSlide(page, 250);
   assert.equal(await top('outgoing-bar'), 14);
   assert.equal(await top('neighbor-bar'), 54);
   assert.deepEqual(await dockSizes(page), [60, 0, 84, 0]);
   assert.equal(await page.locator('#outgoing-bar').evaluate((node) => getComputedStyle(node).clipPath), 'inset(10px 0px 0px)');
   assert.equal(await page.locator('#outgoing-bar').evaluate((node) => node.inert), true);
 
-  await stepSlide(page, 50, 130);
+  await stepSlide(page, 250, 200);
   assert.equal(await top('outgoing-bar'), 14);
   assert.equal(await top('neighbor-bar'), 54);
-  await stepSlide(page, 75);
+  await stepSlide(page, 275);
   assert.equal(await top('outgoing-bar'), 19);
   assert.equal(await top('neighbor-bar'), 59);
-  await stepSlide(page, 100);
+  await stepSlide(page, 300);
   assert.equal(await top('outgoing-bar'), 24);
   assert.equal(await top('neighbor-bar'), 64);
   assert.equal(await page.locator('#outgoing').getAttribute('data-ml-dock-sliding'), null);
   assert.deepEqual(await dockSizes(page), [70, 0, 94, 0]);
 
-  await stepSlide(page, 100, 160);
-  await stepSlide(page, 300);
+  await stepSlide(page, 300, 230);
+  await stepSlide(page, 500);
   assert.equal(await top('outgoing-bar'), -16);
   assert.equal(await top('neighbor-bar'), 24);
   assert.deepEqual(await dockSizes(page), [30, 0, 54, 0]);
@@ -1178,7 +1203,7 @@ test('slides a bottom panel toward a safe-area navigation bar and honors reduced
 });
 
 for (const animation of ['instant', 'slide']) {
-  test(`starts each top dock's scroll threshold at contact with the stack (${animation})`, async (t) => {
+  test(`recalls a top up-panel only after a full pass and an upward threshold (${animation})`, async (t) => {
     const page = await openPage(t, {
       markup: `
         <div id="neighbor" data-ml-dock="top"><div id="neighbor-bar" data-ml-dock-content>Меню</div></div>
@@ -1207,40 +1232,44 @@ for (const animation of ['instant', 'slide']) {
       assert.equal((await box(page, 'neighbor-bar')).top, 0);
     };
 
-    await stepSlide(page, 0, 718);
-    assert.equal(await state(page, 'search'), null);
-    assert.equal((await box(page, 'search-bar')).top, 22);
+    const expectFlow = async (position) => {
+      assert.equal(await state(page, 'search'), null);
+      assert.equal(await search.getAttribute('data-ml-dock-concealed'), null);
+      assert.equal(await search.getAttribute('data-ml-dock-bridge'), null);
+      assert.equal((await box(page, 'search-bar')).top, position);
+      assert.deepEqual(await dockSizes(page), [20, 0, 20, 0]);
+    };
 
+    await stepSlide(page, 0, 718);
+    await expectFlow(22);
     await stepSlide(page, 0, 721);
+    await expectFlow(19);
+    await stepSlide(page, 0, 709);
+    await expectFlow(31);
+    await stepSlide(page, 0, 950);
+    await expectFlow(-210);
+
+    await stepSlide(page, 0, 939);
+    await expectFlow(-199);
+    await stepSlide(page, 0, 938);
     await expectDock(false);
+    await stepSlide(page, 200);
     assert.equal((await box(page, 'search-bar')).top, 20);
     assert.deepEqual(await dockSizes(page), [70, 0, 70, 0]);
-    await stepSlide(page, 400);
-    await expectDock(false);
 
-    await stepSlide(page, 400, 726);
-    await stepSlide(page, 400, 732);
+    await stepSlide(page, 200, 949);
     await expectDock(false);
-    await stepSlide(page, 400, 733);
+    await stepSlide(page, 200, 950);
     await expectDock(true);
-    await stepSlide(page, 600);
+    await stepSlide(page, 400);
     assert.deepEqual(await dockSizes(page), [20, 0, 20, 0]);
 
-    await stepSlide(page, 600, 728);
-    await stepSlide(page, 800);
-    await expectDock(true);
-    await stepSlide(page, 800, 729);
-    await stepSlide(page, 800, 723);
-    await expectDock(true);
-
-    await stepSlide(page, 800, 700);
-    assert.equal(await state(page, 'search'), null);
-    await stepSlide(page, 800, 950);
+    await stepSlide(page, 400, 718);
+    await expectFlow(22);
+    await stepSlide(page, 400, 1000);
+    await expectFlow(-260);
+    await stepSlide(page, 400, 988);
     await expectDock(false);
-    await stepSlide(page, 1000, 961);
-    await expectDock(false);
-    await stepSlide(page, 1000, 962);
-    await expectDock(true);
   });
 }
 
@@ -1322,13 +1351,15 @@ test('holds the dock geometry through root rubber-band frames and applies the se
   await page.evaluate(() => { window.dockEvents.length = 0; });
   await scene({ bounceY: -105, height: 820, top: -105 });
   await settle(page);
-  assert.deepEqual(await dockSizes(page), [80, 0, 80, 60]);
+  assert.deepEqual(await dockSizes(page), [0, 0, 0, 60]);
   assert.equal((await box(page, 'floating')).bottom, 784);
   assert.deepEqual(await page.evaluate(() => window.dockEvents), []);
 
   await scene({ bounceY: null, height: 844, top: 0 });
   await settle(page);
   const maxScroll = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight);
+  await scrollTo(page, maxScroll - 60);
+  await scrollTo(page, maxScroll - 80);
   await scrollTo(page, maxScroll);
   assert.equal(await concealed(), true);
   assert.equal((await box(page, 'links-bar')).top, 0);
@@ -1355,4 +1386,56 @@ test('holds the dock geometry through root rubber-band frames and applies the se
   assert.equal((await box(page, 'floating')).bottom, 744);
   assert.deepEqual(await dockSizes(page), [40, 0, 64, 100]);
   assert.equal(await concealed(), true);
+});
+
+test('keeps focus and open search accessible on the first pass with a following sticky neighbor', async (t) => {
+  const page = await openPage(t, {
+    markup: `
+      <div class="lead"></div>
+      <section>
+        <div id="search" data-ml-dock="top"><div id="search-bar" data-ml-dock-content><input aria-label="Поиск"></div></div>
+        <div id="links" data-ml-dock="top"><nav id="links-bar" data-ml-dock-content>Каталог</nav></div>
+        <dialog id="modal"><button>Найти</button></dialog>
+      </section>
+      <div class="tail"></div>`,
+    styles: `
+      body { margin: 0; }
+      .lead { height: 80px; }
+      .tail { height: 1800px; }
+      [data-ml-dock] { --ml-dock-enabled: 1; }
+      #search { --ml-dock-show-on-scroll: up; }
+      #search-bar, #links-bar { height: 40px; }
+    `,
+    setup: () => {
+      const match = window.matchMedia;
+      window.matchMedia = (query) => query === '(any-pointer: coarse)' ? { matches: true } : match.call(window, query);
+    },
+  });
+  const concealed = () => page.locator('#search').evaluate((wrapper) => wrapper.hasAttribute('data-ml-dock-concealed'));
+
+  await scrollTo(page, 105);
+  assert.equal(await state(page, 'search'), null);
+  assert.equal((await box(page, 'search-bar')).top, -25);
+  assert.equal((await box(page, 'links-bar')).top, 15);
+  assert.equal(await page.locator('#links').evaluate((wrapper) => wrapper.style.getPropertyValue('--ml-dock-bridge-top')), '0px');
+
+  await scrollTo(page, 0);
+  await page.locator('#search input').focus();
+  await scrollTo(page, 200);
+  assert.equal(await state(page, 'search'), 'docked');
+  assert.equal(await concealed(), false);
+  assert.equal((await box(page, 'links-bar')).top, 40);
+  await scrollTo(page, 230);
+  assert.equal(await concealed(), false);
+  assert.equal(await page.locator('#search input').evaluate((input) => document.activeElement === input), true);
+  await page.locator('#search input').blur();
+  await settle(page);
+  assert.equal(await concealed(), true);
+
+  await scrollTo(page, 0);
+  await page.locator('#modal').evaluate((dialog) => dialog.showModal());
+  await scrollTo(page, 200);
+  assert.equal(await state(page, 'search'), 'docked');
+  assert.equal(await concealed(), false);
+  assert.equal(await page.locator('#modal').evaluate((dialog) => dialog.open), true);
 });

@@ -1,4 +1,4 @@
-export function stackDocks(docks, edge, boundary, viewportHeight, viewportTop = 0) {
+export function stackDocks(docks, edge, boundary, viewportHeight, viewportTop = 0, prepareDock) {
   const orderedDocks = edge === 'top' ? docks : [...docks].reverse();
   const placements = new Map();
   const concealed = new Set();
@@ -6,11 +6,10 @@ export function stackDocks(docks, edge, boundary, viewportHeight, viewportTop = 
 
   for (const dock of orderedDocks) {
     const offset = boundary + height;
-    const reachesEdge = edge === 'top'
-      ? dock.top <= viewportTop + offset
-      : dock.bottom > viewportTop + viewportHeight - offset;
+    const edgePosition = viewportTop + (edge === 'top' ? offset : viewportHeight - offset);
+    const reachesEdge = edge === 'top' ? dock.top <= edgePosition : dock.bottom > edgePosition;
 
-    if (reachesEdge) {
+    if (prepareDock ? prepareDock(dock, edgePosition, reachesEdge) : reachesEdge) {
       placements.set(dock.pair, offset);
       if (dock.concealed) {
         concealed.add(dock.pair);
