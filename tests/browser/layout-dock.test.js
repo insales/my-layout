@@ -14,14 +14,18 @@ const publicVariables = [
 ];
 
 let browser;
-let css;
-let script;
+let coreCss;
+let coreScript;
+let dockCss;
+let dockScript;
 
 before(async () => {
   const { chromium } = require(process.env.MY_LAYOUT_PLAYWRIGHT_PATH || 'playwright');
-  [css, script] = await Promise.all([
+  [coreCss, coreScript, dockCss, dockScript] = await Promise.all([
     readFile(new URL('../../dist/styles/core-css.css', import.meta.url), 'utf8'),
     readFile(new URL('../../dist/scripts/my-layout.js', import.meta.url), 'utf8'),
+    readFile(new URL('../../dist/styles/layout-dock.css', import.meta.url), 'utf8'),
+    readFile(new URL('../../dist/scripts/layout-dock.js', import.meta.url), 'utf8'),
   ]);
   browser = await chromium.launch({ executablePath: process.env.MY_LAYOUT_CHROMIUM_PATH });
 });
@@ -30,7 +34,7 @@ after(async () => {
   await browser?.close();
 });
 
-async function openPage(t, { markup = '', styles = '', setup, reducedMotion, viewport = { width: 900, height: 720 } } = {}) {
+async function openPage(t, { markup = '', styles = '', setup, reducedMotion, withDock = true, viewport = { width: 900, height: 720 } } = {}) {
   const page = await browser.newPage({ viewport, reducedMotion });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -46,10 +50,16 @@ async function openPage(t, { markup = '', styles = '', setup, reducedMotion, vie
   await page.route(`${origin}/**`, async (route) => {
     switch (new URL(route.request().url()).pathname) {
       case '/core-css.css':
-        await route.fulfill({ contentType: 'text/css', body: css });
+        await route.fulfill({ contentType: 'text/css', body: coreCss });
         break;
       case '/my-layout.js':
-        await route.fulfill({ contentType: 'application/javascript', body: script });
+        await route.fulfill({ contentType: 'application/javascript', body: coreScript });
+        break;
+      case '/layout-dock.css':
+        await route.fulfill({ contentType: 'text/css', body: dockCss });
+        break;
+      case '/layout-dock.js':
+        await route.fulfill({ contentType: 'application/javascript', body: dockScript });
         break;
       default:
         await route.fulfill({
@@ -57,8 +67,10 @@ async function openPage(t, { markup = '', styles = '', setup, reducedMotion, vie
           body: `<!doctype html>
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <link rel="stylesheet" href="/core-css.css">
+            ${withDock ? '<link rel="stylesheet" href="/layout-dock.css">' : ''}
             <style id="fixture-styles">html { overflow-anchor: none; } ${styles}</style>
-            <body>${markup}<script src="/my-layout.js"></script></body>`,
+            <body>${markup}<script src="/my-layout.js"></script>
+            ${withDock ? '<script src="/layout-dock.js"></script>' : ''}</body>`,
         });
     }
   });
@@ -67,6 +79,20 @@ async function openPage(t, { markup = '', styles = '', setup, reducedMotion, vie
   await settle(page);
   return page;
 }
+
+test('loads the core without initializing dock styles or behavior', async (t) => {
+  const page = await openPage(t, {
+    withDock: false,
+    markup: '<div id="bar" data-ml-dock="top"><div data-ml-dock-content>Menu</div></div>',
+    styles: '#bar { --ml-dock-enabled: 1 } body { min-height: 200vh }',
+  });
+  await scrollTo(page, 200);
+
+  assert.equal(await page.locator('body').evaluate((body) => body.classList.contains('settings_loaded')), true);
+  assert.equal(await state(page, 'bar'), null);
+  const offset = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ml-dock-top-offset'));
+  assert.equal(offset, '');
+});
 
 async function settle(page) {
   await page.evaluate(async () => {

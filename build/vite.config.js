@@ -16,8 +16,8 @@ export default defineConfig({
       order: 'pre',
       handler(html) {
         return html
-          .replace(/(href=")(?:\.\.\/)?dist\/styles\/core-css\.css(?=">)/g, '$1/src/styles/core-css.scss')
-          .replace(/(src=")(?:\.\.\/)?dist\/scripts\/my-layout\.js/g, '$1/src/scripts/my-layout.js');
+          .replace(/(href=")(?:\.\.\/)?dist\/styles\/(core-css|layout-dock)\.css(?=">)/g, '$1/src/styles/$2.scss')
+          .replace(/(src=")(?:\.\.\/)?dist\/scripts\/(my-layout|layout-dock)\.js/g, '$1/src/scripts/$2.js');
       },
     },
   }],

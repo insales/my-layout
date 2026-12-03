@@ -12,6 +12,13 @@ export default {
     'core-css': {
       import: path.resolve(__dirname, '../src/styles/core-css.scss')
     },
+    'layout-dock': {
+      import: [
+        path.resolve(__dirname, '../src/styles/layout-dock.scss'),
+        path.resolve(__dirname, '../src/scripts/layout-dock.js')
+      ],
+      filename: 'scripts/[name].js'
+    },
     'my-layout': {
       import: path.resolve(__dirname, '../src/scripts/my-layout.js'),
       filename: 'scripts/[name].js'

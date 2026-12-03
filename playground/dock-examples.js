@@ -23,7 +23,7 @@ export const dockStack = {
   id: 'dock-stack', title: 'Два уровня закрепления', label: 'Шапка и навигация', subtitle: 'Верхний стек', number: '07',
   description: 'Прокрутите маршруты внутри примера. Сначала закрепится шапка клуба, затем под ней появится навигация.',
   tags: ['data-ml-dock="top"', 'data-ml-dock-content'],
-  tip: 'Прокрутите обратно к началу или выключите закрепление в настройках. Для работы примера подключите my-layout.js.',
+  tip: 'Прокрутите обратно к началу или выключите закрепление в настройках. Для работы примера подключите аддон Layout Dock (layout-dock.css и layout-dock.js).',
   settings: { dockEnabled: true },
   content: `<div data-ml-dock="top">
   <header class="ride-panel" data-ml-dock-content><strong>Велоклуб</strong></header>
@@ -45,7 +45,7 @@ export const dockOffsets = {
   id: 'dock-offsets', title: 'Нижняя панель и свободный край', label: 'Панель и отступ', subtitle: 'Нижний стек и кнопка', number: '08',
   description: 'Раскройте «Условия проката». Ссылка «К началу» поднимется вместе с верхней границей панели.',
   tags: ['data-ml-dock="bottom"', 'data-ml-dock-offsets', '--ml-dock-bottom-offset'],
-  tip: 'Долистайте до конца, чтобы панель вернулась в поток. Ссылка использует опубликованный отступ и остаётся у свободного края окна. Для примера нужен my-layout.js.',
+  tip: 'Долистайте до конца, чтобы панель вернулась в поток. Ссылка использует опубликованный отступ и остаётся у свободного края окна. Для примера нужен аддон Layout Dock (layout-dock.css и layout-dock.js).',
   settings: { dockEnabled: true },
   content: `<h2 id="ride-start">Прокат на выходные</h2>
 ${routeCards}
