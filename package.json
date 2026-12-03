@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "vite --config build/vite.config.js",
     "build": "webpack --config build/webpack.prod.conf.js",
-    "build:pages": "npm run build && node build/build-pages.js"
+    "build:pages": "npm run build && node build/build-pages.js",
+    "test": "node --test \"tests/unit/**/*.test.js\"",
+    "test:browser": "node --test \"tests/browser/**/*.test.js\""
   },
   "type": "module",
   "author": "...",
@@ -14,7 +16,6 @@
     "@babel/core": "^7.29.7",
     "@babel/preset-env": "^7.29.7",
     "babel-loader": "^10.1.1",
-    "copy-webpack-plugin": "^14.0.0",
     "css-loader": "^7.1.5",
     "eslint": "^8.57.1",
     "eslint-config-airbnb-base": "^15.0.0",
