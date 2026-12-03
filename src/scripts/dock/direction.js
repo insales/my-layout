@@ -1,6 +1,6 @@
+import { readFlag, readScrollAnimation, readScrollDirection, readScrollThreshold } from './settings.js';
 import { stateAttribute } from './pair.js';
 
-const defaultThreshold = 12;
 const slideDuration = 200;
 const openOverlaySelector = 'dialog[open]' +
   (globalThis.CSS?.supports('selector(:popover-open)') ? ', [popover]:popover-open' : '');
@@ -21,12 +21,8 @@ export function createScrollSampler() {
 
 export function updateDirectionRule(pair) {
   const style = getComputedStyle(pair.wrapper);
-  const value = style.getPropertyValue('--ml-dock-show-on-scroll').trim();
-  const direction = !pair.afterHeader && (value === 'up' || value === 'down') ? value : null;
-  const thresholdValue = style.getPropertyValue('--ml-dock-scroll-threshold').trim();
-  const threshold = /^(?:\d+(?:\.\d+)?|\.\d+)(?:px)?$/.test(thresholdValue)
-    ? Math.max(1, parseFloat(thresholdValue))
-    : defaultThreshold;
+  const direction = pair.afterHeader ? null : readScrollDirection(style);
+  const threshold = readScrollThreshold(style);
 
   const recallsOnScroll = pair.side === 'top' && direction === 'up';
   if (pair.direction !== direction || pair.threshold !== threshold || pair.recallsOnScroll !== recallsOnScroll) {
@@ -37,8 +33,8 @@ export function updateDirectionRule(pair) {
   pair.recallsOnScroll = recallsOnScroll;
   pair.threshold = threshold;
   pair.slides = (pair.afterHeader || direction !== null) &&
-    style.getPropertyValue('--ml-dock-scroll-animation').trim() === 'slide';
-  pair.keepVisible = ['1', 'true'].includes(style.getPropertyValue('--ml-dock-keep-visible').trim());
+    readScrollAnimation(style) === 'slide';
+  pair.keepVisible = readFlag(style, '--ml-dock-keep-visible');
   const parent = pair.wrapper.parentElement;
   pair.overlayScope = pair.wrapper.closest('.layout') ?? (parent === document.body ? pair.wrapper : parent);
 }

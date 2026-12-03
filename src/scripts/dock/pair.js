@@ -1,3 +1,6 @@
+import { readFlag } from './settings.js';
+import { readPlaceholderStyles } from './widget-layout.js';
+
 export const dockSelector = '[data-ml-dock="top"], [data-ml-dock="bottom"]';
 export const afterHeaderAttribute = 'data-ml-dock-after-header';
 export const stateAttribute = 'data-ml-dock-state';
@@ -20,8 +23,7 @@ export function findContent(wrapper) {
 }
 
 export function isEnabled(wrapper) {
-  const value = getComputedStyle(wrapper).getPropertyValue('--ml-dock-enabled').trim();
-  return value === '1' || value === 'true';
+  return readFlag(getComputedStyle(wrapper), '--ml-dock-enabled');
 }
 
 export function hasFixedContainingBlock(wrapper, containingBlocks) {
@@ -43,7 +45,7 @@ export function hasFixedContainingBlock(wrapper, containingBlocks) {
   return false;
 }
 
-export function measureNaturalGeometry({ wrapper, content }) {
+export function measureNaturalGeometry({ wrapper, content, layout }) {
   const style = getComputedStyle(content);
   if (style.position === 'absolute' || style.position === 'fixed' ||
       contentTransformProperties.some((property) => hasEffectOn(style, property))) {
@@ -51,7 +53,7 @@ export function measureNaturalGeometry({ wrapper, content }) {
   }
 
   const rect = content.getBoundingClientRect();
-  const anchor = wrapper.getBoundingClientRect();
+  const anchor = layout ? rect : wrapper.getBoundingClientRect();
   if (rect.height <= 0 || rect.width <= 0 || anchor.width <= 0) {
     return null;
   }
@@ -64,6 +66,7 @@ export function measureNaturalGeometry({ wrapper, content }) {
     deltaLeft: rect.left - anchor.left,
     reserve: getComputedStyle(wrapper).height,
     wrapperHeight: anchor.height,
+    placeholderStyles: layout ? readPlaceholderStyles(style, rect) : null,
   };
 }
 
@@ -82,7 +85,8 @@ function fixedWidth(style, borderBoxWidth) {
 }
 
 export function readAnchor(pair) {
-  const anchor = pair.wrapper.getBoundingClientRect();
+  const usePlaceholder = pair.placeholder && !pair.wrapper.hasAttribute(measuringAttribute);
+  const anchor = (usePlaceholder ? pair.placeholder : pair.wrapper).getBoundingClientRect();
   const { deltaTop, deltaLeft, height } = pair.geometry;
   const top = anchor.top + deltaTop;
   const dock = { pair, top, bottom: top + height, left: anchor.left + deltaLeft, height };

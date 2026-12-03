@@ -61,3 +61,20 @@ ${routeCards}
 .demo .ride-rental p { margin: 12px 0 0; }
 .ride-back { position: fixed; right: 16px; bottom: calc(var(--ml-dock-bottom-offset, 0px) + 12px); }`,
 };
+
+export const dockLayout = {
+  id: 'dock-layout', title: 'Закрепление всего виджета', label: 'Виджет целиком', subtitle: 'Настройка InSales', number: '09',
+  description: 'Прокрутите маршруты. Вверху останется вся панель навигации с фоном и отступами.',
+  tags: ['.layout', '--ml-dock-layout'],
+  tip: 'Выключите закрепление в настройках и прокрутите ещё раз. В теме InSales поле ml-dock-layout передаёт значение обёртке виджета.',
+  settings: { dockEnabled: true, top: 16, bottom: 16, mobileTop: 12, mobileBottom: 12 },
+  content: `<nav class="ride-links" aria-label="Маршруты">
+  <strong>Велоклуб</strong>
+${routes.map((route) => `  <a href="#${route.id}">${route.title}</a>`).join('\n')}
+</nav>`,
+  afterContent: `<section class="ride-routes">${routeCards}</section>`,
+  css: `${panelCSS}
+.ride-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.ride-routes { padding-inline: 16px; }
+.ride-card { scroll-margin-top: calc(var(--ml-dock-top-offset, 0px) + 12px); }`,
+};

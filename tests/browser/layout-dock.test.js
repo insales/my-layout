@@ -1607,3 +1607,169 @@ test('restores a compact header at a deep scroll position and suspends it in the
   assert.equal((await box(page, 'compact')).top, 0);
   assert.deepEqual(await dockSizes(page), [40, 0, 40, 0]);
 });
+
+test('fixes the platform widget itself and reserves its size, outer margins and position', async (t) => {
+  const page = await openPage(t, {
+    markup: `
+      <div id="lead"></div>
+      <div id="widget" class="layout" data-widget-drop-item-id="10">
+        <div class="layout__content"><button id="action">Меню</button></div>
+      </div>
+      <div id="tail"></div>
+      <div id="old-top" data-fixed-panels="top"><div class="layout"></div></div>`,
+    styles: `
+      body { margin: 0; }
+      #lead { height: 110px; }
+      #widget {
+        --ml-dock-layout: var(--fix-whole, off);
+        width: 70%;
+        padding: 8px;
+        margin: 12px auto 16px;
+        background: #193b4a;
+      }
+      #widget > div { height: 46px; }
+      #tail { height: 1900px; }
+      #old-top { top: 0; height: 20px; }
+    `,
+    setup: trackScrollListeners,
+  });
+  const widget = page.locator('#widget');
+  const placeholder = page.locator('[data-ml-dock-layout-placeholder]');
+  const documentTop = (id) => page.locator(`#${id}`).evaluate((node) => node.getBoundingClientRect().top + scrollY);
+  const position = () => widget.evaluate((node) => getComputedStyle(node).position);
+  const natural = await box(page, 'widget');
+  const tailTop = await documentTop('tail');
+  assert.equal(await position(), 'static');
+  assert.equal(await placeholder.count(), 0);
+  assert.deepEqual(await scrollListeners(page), []);
+
+  await page.locator('#action').evaluate((node) => node.focus({ preventScroll: true }));
+  await scrollTo(page, 400);
+  await widget.evaluate((node) => {
+    node.style.setProperty('--fix-whole', 'top');
+    node.dispatchEvent(new CustomEvent('widget-css-change:editor', { bubbles: true }));
+  });
+  await settle(page);
+
+  assert.equal(await state(page, 'widget'), 'docked');
+  assert.equal(await position(), 'fixed');
+  const fixed = await box(page, 'widget');
+  assert.equal(fixed.top, 20);
+  assert.equal(fixed.left, natural.left);
+  assert.equal(fixed.width, natural.width);
+  assert.equal(await placeholder.count(), 1);
+  assert.equal(await placeholder.evaluate((node) => node.getBoundingClientRect().height), natural.height);
+  assert.equal(await documentTop('tail'), tailTop);
+  assert.deepEqual(await dockSizes(page), [natural.height, 0, natural.height + 20, 0]);
+  assert.equal(await widget.evaluate((node) => getComputedStyle(node).backgroundColor), 'rgb(25, 59, 74)');
+  assert.equal(await page.locator('#action').evaluate((node) => document.activeElement === node), true);
+  assert.equal((await scrollListeners(page)).length, 1);
+
+  await resizeFixtureRule(page, '#widget > div', '68px');
+  assert.equal(await placeholder.evaluate((node) => node.getBoundingClientRect().height), natural.height + 22);
+  assert.equal(await documentTop('tail'), tailTop + 22);
+
+  await widget.evaluate((node) => node.style.setProperty('--fix-whole', 'off'));
+  await settle(page);
+  assert.equal(await state(page, 'widget'), null);
+  assert.equal(await position(), 'static');
+  assert.equal(await placeholder.count(), 0);
+  assert.equal(await documentTop('tail'), tailTop + 22);
+  assert.deepEqual(await scrollListeners(page), []);
+});
+
+test('updates platform layout ownership across a breakpoint, editor modes and widget replacement', async (t) => {
+  const page = await openPage(t, {
+    markup: `
+      <div class="space"></div>
+      <section id="zone">
+        <div id="widget" class="layout" data-widget-drop-item-id="10">
+          <div class="layout__content">
+            <div id="internal" data-ml-dock="top"><div id="internal-bar" data-ml-dock-content></div></div>
+          </div>
+        </div>
+      </section>
+      <div class="space"></div>
+      <div data-fixed-panels="bottom"><div id="legacy" class="layout" data-widget-drop-item-id="11"></div></div>`,
+    styles: `
+      body { margin: 0; }
+      .space { height: 1000px; }
+      #widget { --ml-dock-layout: top; }
+      #widget > div { height: 50px; }
+      #internal { --ml-dock-enabled: 1; }
+      #internal-bar { height: 18px; }
+      #legacy { --ml-dock-layout: top; height: 20px; }
+      @media (max-width: 700px) { #widget { --ml-dock-layout: off; } }
+    `,
+    setup: trackScrollListeners,
+  });
+  await scrollTo(page, 1350);
+  assert.equal(await state(page, 'widget'), 'docked');
+  assert.equal(await state(page, 'internal'), null);
+  assert.equal(await state(page, 'legacy'), null);
+  assert.deepEqual(await dockSizes(page), [50, 0, 50, 20]);
+
+  await page.setViewportSize({ width: 650, height: 720 });
+  await settle(page);
+  assert.equal(await state(page, 'widget'), null);
+  assert.equal(await state(page, 'internal'), 'docked');
+  assert.deepEqual(await dockSizes(page), [18, 0, 18, 20]);
+  assert.equal((await scrollListeners(page)).length, 1);
+
+  await page.setViewportSize({ width: 900, height: 720 });
+  await settle(page);
+  await page.evaluate(() => {
+    window.__inline_editor_enabled = true;
+    document.documentElement.classList.add('editor-mobile-state');
+  });
+  await settle(page);
+  assert.equal(await state(page, 'widget'), 'suspended');
+  assert.equal(await state(page, 'internal'), null);
+  assert.equal(await page.locator('[data-ml-dock-layout-placeholder]').count(), 0);
+  assert.deepEqual(await scrollListeners(page), []);
+
+  await page.evaluate(() => document.documentElement.classList.add('editor-mobile-only-view'));
+  await settle(page);
+  assert.equal(await state(page, 'widget'), 'docked');
+
+  await page.locator('#widget').evaluate((node) => {
+    window.removedLayout = node;
+    node.outerHTML = '<div id="widget" class="layout" data-widget-drop-item-id="10"><div class="layout__content"></div></div>';
+  });
+  await settle(page);
+  assert.equal(await state(page, 'widget'), 'docked');
+  assert.equal(await page.evaluate(() => window.removedLayout.getAttribute('data-ml-dock-layout')), null);
+  assert.equal(await page.locator('[data-ml-dock-layout-placeholder]').count(), 1);
+  assert.deepEqual(await dockSizes(page), [50, 0, 50, 20]);
+});
+
+test('inserts a whole bottom widget dynamically and stacks it above legacy navigation', async (t) => {
+  const page = await openPage(t, {
+    markup: `
+      <main id="zone"></main>
+      <div id="legacy-bottom" data-fixed-panels="bottom"><div class="layout"></div></div>`,
+    styles: `
+      body { margin: 0; }
+      #zone { padding-top: 1000px; padding-bottom: 200px; }
+      #legacy-bottom { bottom: 0; height: 60px; }
+      #widget.layout { --ml-dock-layout: bottom; height: 44px; margin: 10px 0; }
+    `,
+    setup: trackScrollListeners,
+  });
+  assert.deepEqual(await scrollListeners(page), []);
+  await page.locator('#zone').evaluate((node) => {
+    node.innerHTML = '<div id="widget" class="layout" data-widget-drop-item-id="12"><div class="layout__content"></div></div>';
+  });
+  await settle(page);
+  assert.equal(await state(page, 'widget'), 'docked');
+  assert.equal(await page.locator('#widget').evaluate((node) => getComputedStyle(node).position), 'fixed');
+  assert.equal((await box(page, 'widget')).bottom, (await box(page, 'legacy-bottom')).top);
+  assert.deepEqual(await dockSizes(page), [0, 44, 0, 104]);
+
+  await scrollTo(page, 900);
+  assert.equal(await state(page, 'widget'), null);
+  assert.equal(await page.locator('[data-ml-dock-layout-placeholder]').count(), 0);
+  const tail = await box(page, 'widget');
+  assert.equal(tail.height, 44);
+  assert.deepEqual(await dockSizes(page), [0, 0, 0, 60]);
+});

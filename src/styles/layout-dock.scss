@@ -82,3 +82,39 @@
     pointer-events: auto;
   }
 }
+
+:where(.layout[data-widget-drop-item-id]) {
+  --ml-dock-layout: off;
+}
+
+.layout[data-widget-drop-item-id][data-ml-dock-layout]:not([data-ml-dock-measuring]) {
+  position: fixed !important;
+  inset: auto !important;
+  left: var(--ml-dock-left) !important;
+  width: var(--ml-dock-width) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: var(--ml-dock-padding) !important;
+  z-index: var(--ml-dock-z-index, var(--zindex-fixed, 1020));
+
+  &[data-ml-dock-layout="top"] {
+    top: var(--ml-dock-inset) !important;
+  }
+
+  &[data-ml-dock-layout="bottom"] {
+    bottom: var(--ml-dock-inset) !important;
+  }
+}
+
+[data-ml-dock-layout-placeholder] {
+  all: initial;
+  box-sizing: border-box !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  overflow-anchor: none;
+}
+
+[data-ml-dock-layout][data-ml-dock-measuring] + [data-ml-dock-layout-placeholder] {
+  display: none !important;
+}

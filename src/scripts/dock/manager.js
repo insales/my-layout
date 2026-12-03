@@ -1,3 +1,4 @@
+import { readLayoutSide } from './settings.js';
 import { advanceSlide, createScrollSampler, planTopRecall, shouldConceal, updateDirectionRule } from './direction.js';
 import { stackDocks, visibleDockHeight } from './geometry.js';
 import { findPanels, fixedPanelSelector, isEditing, measurePanels } from './insales.js';
@@ -10,12 +11,17 @@ import { bridgeAttribute, canBridgeTop } from './sticky-bridge.js';
 import { createViewportProbe, readVisibleViewport, viewportProbeAttribute } from './visible-viewport.js';
 import { isVisible } from './visibility.js';
 import { readViewport, viewportAffectsGeometry } from './viewport.js';
+import {
+  fixedLayoutAttribute, hasLayoutOwner, layoutPlaceholderAttribute,
+  widgetIdAttribute, widgetLayoutSelector,
+} from './widget-layout.js';
 
 const offsetsSelector = '[data-ml-dock-offsets]';
-const discoverySelector = `${dockSelector}, ${offsetsSelector}`;
+const pairSelector = `${dockSelector}, ${widgetLayoutSelector}`;
+const discoverySelector = `${pairSelector}, ${offsetsSelector}`;
 const stylesheetSelector = 'style, link[rel~="stylesheet"]';
 const registrationAttributes = new Set([
-  'data-ml-dock', 'data-ml-dock-content', 'data-ml-dock-offsets', 'data-fixed-panels', afterHeaderAttribute,
+  'data-ml-dock', 'data-ml-dock-content', 'data-ml-dock-offsets', 'data-fixed-panels', afterHeaderAttribute, widgetIdAttribute,
 ]);
 const sides = ['top', 'bottom'];
 const scrollRoundingTolerance = 1;
@@ -150,8 +156,8 @@ function observeDock() {
           continue;
         }
         handleAttributeChange(record);
-      } else {
-        handleContentChange(record);
+      } else if (!handleContentChange(record)) {
+        continue;
       }
 
       invalidateConfiguration();
@@ -159,7 +165,8 @@ function observeDock() {
   }
 
   function isInternalAttributeChange({ target, attributeName, oldValue }) {
-    if ([stateAttribute, measuringAttribute, concealedAttribute, slideAttribute, bridgeAttribute, viewportProbeAttribute].includes(attributeName)) {
+    if ([stateAttribute, measuringAttribute, concealedAttribute, slideAttribute, bridgeAttribute,
+      viewportProbeAttribute, fixedLayoutAttribute, layoutPlaceholderAttribute].includes(attributeName)) {
       return true;
     }
     if (attributeName === 'inert' && ownInert.get(target) === target.inert) {
@@ -179,7 +186,7 @@ function observeDock() {
       appliedStyles.delete(target);
     }
 
-    if (registrationAttributes.has(attributeName)) {
+    if (registrationAttributes.has(attributeName) || (attributeName === 'class' && target.hasAttribute(widgetIdAttribute))) {
       needsDiscovery = true;
       needsResizeTargets = true;
     }
@@ -198,10 +205,11 @@ function observeDock() {
   function handleContentChange(record) {
     const { target, addedNodes, removedNodes } = record;
     const changed = [...addedNodes, ...removedNodes];
-    if (changed.length && changed.every((node) => node.hasAttribute?.(viewportProbeAttribute))) {
-      return;
+    if (changed.length && changed.every((node) =>
+      node.hasAttribute?.(viewportProbeAttribute) || node.hasAttribute?.(layoutPlaceholderAttribute))) {
+      return false;
     }
-    if (record.type === 'childList' && (target.matches?.(dockSelector) || matchesWithin(changed, discoverySelector))) {
+    if (record.type === 'childList' && (target.matches?.(pairSelector) || matchesWithin(changed, discoverySelector))) {
       needsDiscovery = true;
       needsResizeTargets = true;
     }
@@ -213,27 +221,34 @@ function observeDock() {
     } else if (element) {
       markRelatedPairs(element);
     }
+    return true;
   }
 
   function discoverPairs() {
     const nextPairs = new Map();
 
-    for (const wrapper of document.querySelectorAll(dockSelector)) {
-      const content = findContent(wrapper);
-      const nestedDock = wrapper.parentElement?.closest(dockSelector) || wrapper.querySelector(dockSelector);
+    for (const wrapper of document.querySelectorAll(pairSelector)) {
+      const authoredContent = wrapper.matches(dockSelector) ? findContent(wrapper) : null;
+      const layout = !authoredContent && wrapper.matches(widgetLayoutSelector);
+      const content = layout ? wrapper : authoredContent;
+      const nestedDock = !layout && (wrapper.parentElement?.closest(dockSelector) || wrapper.querySelector(dockSelector));
       if (!content || nestedDock || wrapper.closest(fixedPanelSelector)) {
         continue;
       }
 
       const previous = pairs.get(wrapper);
-      const side = wrapper.dataset.mlDock;
-      const afterHeader = side === 'top' && wrapper.hasAttribute(afterHeaderAttribute);
-      if (previous?.content === content) {
+      const side = layout ? previous?.side : wrapper.dataset.mlDock;
+      const afterHeader = !layout && side === 'top' && wrapper.hasAttribute(afterHeaderAttribute);
+      if (previous?.content === content && previous.layout === layout) {
         previous.side = side;
         previous.afterHeader = afterHeader;
+        if (previous.placeholder && wrapper.nextElementSibling !== previous.placeholder) {
+          removeLayoutPlaceholder(previous);
+          dirtyPairs.add(previous);
+        }
         nextPairs.set(wrapper, previous);
       } else {
-        nextPairs.set(wrapper, { wrapper, content, side, afterHeader, geometry: null });
+        nextPairs.set(wrapper, { wrapper, content, side, layout, afterHeader, geometry: null });
       }
     }
 
@@ -322,9 +337,17 @@ function observeDock() {
     const enabled = [];
     const visible = [];
     const containingBlocks = new Map();
+    const layoutOwners = new Set();
 
     for (const pair of pairs.values()) {
-      const enabledNow = isEnabled(pair.wrapper);
+      const layoutSide = pair.layout ? readLayoutSide(getComputedStyle(pair.wrapper)) : null;
+      if (layoutSide && pair.side !== layoutSide) {
+        pair.side = layoutSide;
+        dirtyPairs.add(pair);
+      }
+
+      const enabledNow = !hasLayoutOwner(pair.wrapper, layoutOwners) &&
+        (pair.layout ? layoutSide !== null : isEnabled(pair.wrapper));
       if (pair.enabled !== enabledNow) {
         needsResizeTargets = true;
         pair.enabled = enabledNow;
@@ -332,9 +355,16 @@ function observeDock() {
 
       if (enabledNow) {
         enabled.push(pair);
-        updateDirectionRule(pair);
-        if (!suspended && (pair.afterHeader || isVisible(pair.content)) &&
-            !hasFixedContainingBlock(pair.wrapper, containingBlocks)) {
+        if (!pair.layout) {
+          updateDirectionRule(pair);
+        }
+
+        const canPlace = (pair.afterHeader || isVisible(pair.content)) &&
+          !hasFixedContainingBlock(pair.wrapper, containingBlocks);
+        if (pair.layout && (suspended || canPlace)) {
+          layoutOwners.add(pair.wrapper);
+        }
+        if (!suspended && canPlace) {
           visible.push(pair);
           continue;
         }
@@ -355,7 +385,7 @@ function observeDock() {
 
     for (const pair of toMeasure) {
       pair.geometry = pair.afterHeader && !isVisible(pair.content) ? null : measureNaturalGeometry(pair);
-      pair.bridge = !pair.afterHeader && canBridgeTop(pair);
+      pair.bridge = !pair.layout && !pair.afterHeader && canBridgeTop(pair);
     }
 
     activePairs = [];
@@ -539,6 +569,10 @@ function observeDock() {
           '--ml-dock-width': pixels(pair.geometry.width),
           '--ml-dock-padding': pair.geometry.padding,
         });
+        if (pair.layout) {
+          fixWidgetLayout(pair);
+        }
+
         const concealed = stack.concealed.has(pair);
         const displacement = dock.visibleHeight === undefined ? 0 : dock.height - dock.visibleHeight;
         placeSlide(pair, displacement, concealed);
@@ -636,6 +670,13 @@ function observeDock() {
   }
 
   function release(pair, suspended = false) {
+    if (pair.layout) {
+      if (pair.wrapper.hasAttribute(fixedLayoutAttribute)) {
+        pair.wrapper.removeAttribute(fixedLayoutAttribute);
+      }
+      removeLayoutPlaceholder(pair);
+    }
+
     if (!pair.geometry || pair.wrapper.hasAttribute(stateAttribute)) {
       pair.recallDistance = null;
     }
@@ -644,6 +685,33 @@ function observeDock() {
     placeSlide(pair, 0);
     changeState(pair, suspended ? 'suspended' : null);
     writeStyles(pair.wrapper, clearedPairStyles);
+  }
+
+  function fixWidgetLayout(pair) {
+    if (!pair.placeholder) {
+      const placeholder = document.createElement('div');
+      placeholder.setAttribute(layoutPlaceholderAttribute, '');
+      placeholder.setAttribute('aria-hidden', 'true');
+      pair.wrapper.after(placeholder);
+      pair.placeholder = placeholder;
+    }
+
+    if (pair.placeholderGeometry !== pair.geometry) {
+      writeStyles(pair.placeholder, pair.geometry.placeholderStyles);
+      pair.placeholderGeometry = pair.geometry;
+    }
+
+    if (pair.wrapper.getAttribute(fixedLayoutAttribute) !== pair.side) {
+      pair.wrapper.setAttribute(fixedLayoutAttribute, pair.side);
+    }
+  }
+
+  function removeLayoutPlaceholder(pair) {
+    if (pair.placeholder) {
+      pair.placeholder.remove();
+      pair.placeholder = null;
+      pair.placeholderGeometry = null;
+    }
   }
 
   function changeState(pair, state, concealed = false) {

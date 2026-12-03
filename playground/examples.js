@@ -1,4 +1,4 @@
-import { dockStack, dockOffsets } from './dock-examples.js';
+import { dockStack, dockOffsets, dockLayout } from './dock-examples.js';
 import { getPalette } from './themes.js';
 
 const defaults = {
@@ -198,7 +198,7 @@ const elements = {
 @media (max-width: 767px) { .demo-elements { grid-template-columns: 1fr; gap: 28px; } }`,
 };
 
-export const examples = [catalog, hero, journal, subscribe, images, elements, dockStack, dockOffsets];
+export const examples = [catalog, hero, journal, subscribe, images, elements, dockStack, dockOffsets, dockLayout];
 export const getExample = (id) => examples.find((example) => example.id === id) || catalog;
 export function getDefaults(example, appearance) {
   const palette = getPalette(appearance);
@@ -224,7 +224,11 @@ export function getHTML(example, settings) {
     '--layout-pt-mobile-px': `${settings.mobileTop}px`,
     '--layout-pb-mobile-px': `${settings.mobileBottom}px`,
   };
-  if ('dockEnabled' in example.settings) variables['--ml-dock-enabled'] = settings.dockEnabled ? '1' : '0';
+  if (example === dockLayout) {
+    variables['--ml-dock-layout'] = settings.dockEnabled ? 'top' : 'off';
+  } else if ('dockEnabled' in example.settings) {
+    variables['--ml-dock-enabled'] = settings.dockEnabled ? '1' : '0';
+  }
   if (settings.wideBg) variables['--layout-wide-bg'] = 'true';
   if (settings.wideContent) variables['--layout-wide-content'] = 'true';
   if (settings.edge) variables['--layout-edge'] = 'true';
@@ -234,7 +238,9 @@ export function getHTML(example, settings) {
     variables['--grid-list-column-gap'] = `${settings.gap}px`;
   }
   const style = Object.entries(variables).map(([key, value]) => `  ${key}: ${value};`).join('\n');
-  return `<section class="layout demo" style="\n${style}\n">\n  <div class="layout__content">\n${example.content.split('\n').map((line) => `    ${line}`).join('\n')}\n  </div>\n</section>`;
+  const widgetAttribute = example === dockLayout ? ' data-widget-drop-item-id="1"' : '';
+  const section = `<section class="layout demo"${widgetAttribute} style="\n${style}\n">\n  <div class="layout__content">\n${example.content.split('\n').map((line) => `    ${line}`).join('\n')}\n  </div>\n</section>`;
+  return example.afterContent ? `${section}\n${example.afterContent}` : section;
 }
 
 function isDark(hex) {
