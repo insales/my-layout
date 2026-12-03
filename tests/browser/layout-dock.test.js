@@ -1176,3 +1176,98 @@ test('slides a bottom panel toward a safe-area navigation bar and honors reduced
   assert.equal((await box(page, 'neighbor-bar')).bottom, nav.top);
   assert.deepEqual(await dockSizes(page), [0, 30, 0, 130]);
 });
+
+for (const animation of ['instant', 'slide']) {
+  test(`starts each top dock's scroll threshold at contact with the stack (${animation})`, async (t) => {
+    const page = await openPage(t, {
+      markup: `
+        <div id="neighbor" data-ml-dock="top"><div id="neighbor-bar" data-ml-dock-content>Меню</div></div>
+        <div class="lead"></div>
+        <div id="search" data-ml-dock="top"><div id="search-bar" data-ml-dock-content>Поиск</div></div>
+        <div class="tail"></div>`,
+      styles: `
+        body { margin: 0; }
+        .lead { height: 720px; }
+        .tail { height: 1800px; }
+        [data-ml-dock] { --ml-dock-enabled: 1; }
+        #neighbor-bar { height: 20px; }
+        #search { --ml-dock-show-on-scroll: up; --ml-dock-scroll-animation: ${animation}; }
+        #search-bar { height: 50px; }
+      `,
+      setup: () => {
+        window.slideTime = 0;
+        performance.now = () => window.slideTime;
+      },
+    });
+    const search = page.locator('#search');
+    const expectDock = async (concealed) => {
+      assert.equal(await state(page, 'search'), 'docked');
+      assert.equal(await search.evaluate((node) => node.hasAttribute('data-ml-dock-concealed')), concealed);
+      assert.equal(await state(page, 'neighbor'), 'docked');
+      assert.equal((await box(page, 'neighbor-bar')).top, 0);
+    };
+
+    await stepSlide(page, 0, 718);
+    assert.equal(await state(page, 'search'), null);
+    assert.equal((await box(page, 'search-bar')).top, 22);
+
+    await stepSlide(page, 0, 721);
+    await expectDock(false);
+    assert.equal((await box(page, 'search-bar')).top, 20);
+    assert.deepEqual(await dockSizes(page), [70, 0, 70, 0]);
+    await stepSlide(page, 400);
+    await expectDock(false);
+
+    await stepSlide(page, 400, 726);
+    await stepSlide(page, 400, 732);
+    await expectDock(false);
+    await stepSlide(page, 400, 733);
+    await expectDock(true);
+    await stepSlide(page, 600);
+    assert.deepEqual(await dockSizes(page), [20, 0, 20, 0]);
+
+    await stepSlide(page, 600, 728);
+    await stepSlide(page, 800);
+    await expectDock(true);
+    await stepSlide(page, 800, 729);
+    await stepSlide(page, 800, 723);
+    await expectDock(true);
+
+    await stepSlide(page, 800, 700);
+    assert.equal(await state(page, 'search'), null);
+    await stepSlide(page, 800, 950);
+    await expectDock(false);
+    await stepSlide(page, 1000, 961);
+    await expectDock(false);
+    await stepSlide(page, 1000, 962);
+    await expectDock(true);
+  });
+}
+
+test('restarts the direction threshold when a bottom panel docks again', async (t) => {
+  const page = await openPage(t, {
+    markup: `
+      <div class="lead"></div>
+      <div id="dock" data-ml-dock="bottom"><div data-ml-dock-content>Панель</div></div>
+      <div class="tail"></div>`,
+    styles: `
+      body { margin: 0; }
+      .lead { height: 1200px; }
+      .tail { height: 1800px; }
+      #dock { --ml-dock-enabled: 1; --ml-dock-show-on-scroll: down; }
+      #dock > div { height: 40px; }
+    `,
+  });
+  const concealed = () => page.locator('#dock').evaluate((node) => node.hasAttribute('data-ml-dock-concealed'));
+
+  assert.equal(await state(page, 'dock'), 'docked');
+  await scrollTo(page, 640);
+  assert.equal(await state(page, 'dock'), null);
+  await scrollTo(page, 519);
+  assert.equal(await state(page, 'dock'), 'docked');
+  assert.equal(await concealed(), false);
+  await scrollTo(page, 508);
+  assert.equal(await concealed(), false);
+  await scrollTo(page, 507);
+  assert.equal(await concealed(), true);
+});

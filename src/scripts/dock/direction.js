@@ -1,27 +1,20 @@
+import { stateAttribute } from './pair.js';
+
 const defaultThreshold = 12;
 const slideDuration = 200;
 const openOverlaySelector = 'dialog[open]' +
   (globalThis.CSS?.supports('selector(:popover-open)') ? ', [popover]:popover-open' : '');
 
-export function createScrollDirection() {
+export function createScrollSampler() {
   let previous;
-  let movement = { direction: null, distance: 0 };
 
   return {
     sample(position, maximum) {
       const limit = Math.max(0, maximum);
       const current = Math.min(limit, Math.max(0, position));
       const lastPosition = previous === undefined ? current : Math.min(previous, limit);
-      if (current !== lastPosition) {
-        const direction = current > lastPosition ? 'down' : 'up';
-        const distance = Math.abs(current - lastPosition);
-        movement = {
-          direction,
-          distance: direction === movement.direction ? movement.distance + distance : distance,
-        };
-      }
       previous = current;
-      return movement;
+      return current - lastPosition;
     },
   };
 }
@@ -36,7 +29,7 @@ export function updateDirectionRule(pair) {
     : defaultThreshold;
 
   if (pair.direction !== direction || pair.threshold !== threshold) {
-    pair.directionHidden = false;
+    pair.directionTravel = null;
   }
   pair.direction = direction;
   pair.threshold = threshold;
@@ -55,15 +48,26 @@ export function advanceSlide(slide, target, time) {
   return { visible, target, time };
 }
 
-export function shouldConceal(pair, movement) {
-  if (!pair.direction) {
+export function shouldConceal(pair, scrollDelta) {
+  if (!pair.direction || pair.wrapper.getAttribute(stateAttribute) !== 'docked') {
     return false;
   }
 
-  if (movement.direction && movement.distance >= pair.threshold) {
-    pair.directionHidden = movement.direction !== pair.direction;
+  if (scrollDelta !== 0) {
+    const direction = scrollDelta > 0 ? 'down' : 'up';
+    const travel = pair.directionTravel ??= { direction, distance: 0, hidden: false };
+    if (travel.direction !== direction) {
+      travel.direction = direction;
+      travel.distance = 0;
+    }
+
+    travel.distance += Math.abs(scrollDelta);
+    if (travel.distance >= pair.threshold) {
+      travel.hidden = direction !== pair.direction;
+    }
   }
-  if (!pair.directionHidden || pair.keepVisible || pair.content.contains(document.activeElement)) {
+
+  if (!pair.directionTravel?.hidden || pair.keepVisible || pair.content.contains(document.activeElement)) {
     return false;
   }
 

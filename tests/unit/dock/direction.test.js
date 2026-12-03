@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advanceSlide, createScrollDirection } from '../../../src/scripts/dock/direction.js';
+import { advanceSlide, createScrollSampler } from '../../../src/scripts/dock/direction.js';
 
-test('accumulates movement after reversal and ignores bounce outside either edge', () => {
-  const { sample } = createScrollDirection();
+test('samples signed scroll deltas and ignores bounce outside either edge', () => {
+  const { sample } = createScrollSampler();
 
-  assert.deepEqual(sample(0, 500), { direction: null, distance: 0 });
-  assert.deepEqual(sample(-45, 500), { direction: null, distance: 0 });
-  assert.deepEqual(sample(0, 500), { direction: null, distance: 0 });
-  assert.deepEqual(sample(499, 500), { direction: 'down', distance: 499 });
-  assert.deepEqual(sample(528, 500), { direction: 'down', distance: 500 });
-  assert.deepEqual(sample(500, 500), { direction: 'down', distance: 500 });
-  assert.deepEqual(sample(496, 500), { direction: 'up', distance: 4 });
-  assert.deepEqual(sample(487, 500), { direction: 'up', distance: 13 });
-  assert.deepEqual(sample(490, 500), { direction: 'down', distance: 3 });
-  assert.deepEqual(sample(470, 470), { direction: 'down', distance: 3 });
+  assert.equal(sample(0, 500), 0);
+  assert.equal(sample(-45, 500), 0);
+  assert.equal(sample(0, 500), 0);
+  assert.equal(sample(499, 500), 499);
+  assert.equal(sample(528, 500), 1);
+  assert.equal(sample(500, 500), 0);
+  assert.equal(sample(496, 500), -4);
+  assert.equal(sample(487, 500), -9);
+  assert.equal(sample(490, 500), 3);
+  assert.equal(sample(470, 470), 0);
 });
 
 test('reverses a slide from its current visible fraction and stops at the endpoint', () => {

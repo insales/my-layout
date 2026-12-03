@@ -1,4 +1,4 @@
-import { advanceSlide, createScrollDirection, shouldConceal, updateDirectionRule } from './direction.js';
+import { advanceSlide, createScrollSampler, shouldConceal, updateDirectionRule } from './direction.js';
 import { stackDocks, visibleDockHeight } from './geometry.js';
 import { findPanels, fixedPanelSelector, isEditing, measurePanels } from './insales.js';
 import {
@@ -56,7 +56,7 @@ function observeDock() {
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let probe;
   let directionListening = false;
-  let scrollDirection = createScrollDirection();
+  let scrollSampler = createScrollSampler();
   const stateChanges = new Map();
   let published = { topHeight: 0, bottomHeight: 0, topOffset: 0, bottomOffset: 0 };
   const dirtyPairs = new Set();
@@ -475,7 +475,7 @@ function observeDock() {
       document.removeEventListener('focusin', requestFrame);
       document.removeEventListener('focusout', requestFrame);
       reducedMotion.removeEventListener('change', requestFrame);
-      scrollDirection = createScrollDirection();
+      scrollSampler = createScrollSampler();
     }
   }
 
@@ -486,12 +486,12 @@ function observeDock() {
     const needsFlowHeight = directionListening || activePairs.some((pair) => pair.bridge);
     const scrollY = needsFlowHeight ? window.scrollY : 0;
     const flowHeight = needsFlowHeight ? root.scrollHeight : 0;
-    const movement = directionListening ? scrollDirection.sample(scrollY, flowHeight - root.clientHeight) : null;
+    const scrollDelta = directionListening ? scrollSampler.sample(scrollY, flowHeight - root.clientHeight) : 0;
     const now = directionListening && !reducedMotion.matches ? performance.now() : null;
 
     for (const pair of activePairs) {
       const dock = readAnchor(pair);
-      dock.concealed = movement ? shouldConceal(pair, movement) : false;
+      dock.concealed = shouldConceal(pair, scrollDelta);
       updateSlide(dock, now);
       docks[pair.side].push(dock);
     }
@@ -595,6 +595,7 @@ function observeDock() {
   }
 
   function release(pair, suspended = false) {
+    pair.directionTravel = null;
     pair.slide = null;
     placeSlide(pair, 0);
     changeState(pair, suspended ? 'suspended' : null);
